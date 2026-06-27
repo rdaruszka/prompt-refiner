@@ -1,0 +1,19 @@
+# Engine results written into run folders — experiment output, not source.
+# Keep example structure but ignore generated results.
+**/results/
+!docs/**/results/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+
+# Env / secrets
+.env
+.env.*
+
+# OS
+.DS_Store

@@ -1,0 +1,23 @@
+{
+  "name": "bugfix",
+  "weight": 1.5,
+
+  "run": {
+    "type": "claude_code_cli",
+    "seed": "seed/",
+    "task_prompt": "There is a failing test in tests/. Find and fix the underlying bug in src/ so the suite passes. Do not weaken or delete the test.",
+    "permission_mode": "bypassPermissions",
+    "timeout_sec": 600
+  },
+
+  "samples": {
+    "count": 8,
+    "aggregate": "pass_rate",
+    "pass_threshold": 80
+  },
+
+  "judge": {
+    "rubric": "rubric.md",
+    "scale": [0, 100]
+  }
+}

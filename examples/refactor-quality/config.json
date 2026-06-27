@@ -1,0 +1,41 @@
+{
+  "name": "refactor-quality",
+  "goal": "goal.md",
+
+  "target": {
+    "id": "system_prompt",
+    "path": "artifacts/system-prompt.md",
+    "type": "system_prompt"
+  },
+
+  "models": {
+    "subject": "claude-opus-4-8",
+    "judge": "claude-opus-4-8",
+    "optimizer": "claude-opus-4-8"
+  },
+
+  "refiner": {
+    "strategy": "feedback_hillclimb",
+    "variants_per_round": 4,
+    "survivors_per_round": 2
+  },
+
+  "population": {
+    "size": 1
+  },
+
+  "fitness": {
+    "aggregate": "weighted_mean"
+  },
+
+  "stop": {
+    "target_fitness": 90,
+    "max_iterations": 10
+  },
+
+  "budget": {
+    "max_parallel_runs": 4,
+    "max_cost_usd": 25.0,
+    "max_total_runs": 500
+  }
+}
