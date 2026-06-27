@@ -1,10 +1,9 @@
 """Command-line entrypoint for the `evolve` command.
 
-Current slice: run ONE test from a run folder a single time, judge it, and store
-the result. Lifecycle: create sandbox → copy seed in → inject the artifact as the
-system prompt → run the task once → (sandbox still alive) judge the full
-transcript + folder state → persist the record → clean up. No sampling loop,
-refinement, or optimization yet.
+Current slice: full **candidate analysis**. Evaluate one candidate (the seed
+artifact) against ALL tests, running each test N times, aggregating samples ->
+test scores -> fitness, and storing the candidate once with its results. No
+optimization loop / refinement yet.
 """
 
 import argparse
@@ -12,130 +11,135 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
-from prompt_evolver.config import load_experiment, load_test, first_test_name
-from prompt_evolver.judge import judge_run
-from prompt_evolver.runner import run_subject, sandbox, snapshot_folder
-from prompt_evolver.state import new_run_id, store_run_result, store_transcript
+from prompt_evolver.config import Experiment, all_test_names, load_experiment, load_test
+from prompt_evolver.evaluate import CandidateResult, SampleResult, TestResult, evaluate_candidate
+from prompt_evolver.state import new_id, store_candidate
 
 _OUTPUT_PREVIEW_CHARS = 280
 
 
-def run_single_test(
-    folder: Path,
-    test_name: str | None = None,
-    keep: bool = False,
-    save_transcript: bool = False,
-) -> int:
-    exp = load_experiment(folder)
-    name = test_name or first_test_name(folder)
-    test = load_test(folder, name)
+def _sample_record(sample: SampleResult, transcript_ref: str | None) -> dict:
+    rec = {
+        "index": sample.index,
+        "score": sample.score,
+        "justification": sample.justification,
+        "output_preview": sample.output[:_OUTPUT_PREVIEW_CHARS],
+        "folder_files": sample.folder_files,
+        "num_turns": sample.num_turns,
+        "subject_cost_usd": sample.subject_cost_usd,
+        "judge_cost_usd": sample.judge_cost_usd,
+        "is_error": sample.is_error,
+    }
+    if transcript_ref is not None:
+        rec["transcript_file"] = transcript_ref
+    return rec
 
-    subject_model = test.subject_model or exp.subject_model
-    judge_model = test.judge_model or exp.judge_model
-    system_prompt = exp.artifact_text
-    seed_dir = test.folder / test.seed
 
-    print(f"run folder : {folder}")
-    print(f"test       : {test.name}")
-    print(f"subject    : {subject_model}")
-    print(f"judge      : {judge_model}")
-    print(f"task       : {test.task_prompt}")
-    print("=" * 60)
+def _build_results(
+    candidate_id: str,
+    experiment: Experiment,
+    artifact_filename: str,
+    result: CandidateResult,
+    transcripts: dict[str, str] | None,
+) -> dict:
+    tests = []
+    for test in result.tests:
+        samples = []
+        for s in test.samples:
+            ref = None
+            if transcripts is not None:
+                ref = f"transcripts/{test.name}-{s.index}.txt"
+            samples.append(_sample_record(s, ref))
+        tests.append({
+            "name": test.name,
+            "weight": test.weight,
+            "aggregate": test.aggregate,
+            "score": test.score,
+            "stdev": test.stdev,
+            "scores": test.scores,
+            "cost_usd": test.cost_usd,
+            "samples": samples,
+        })
 
-    with sandbox(folder, seed_dir, keep=keep) as box:
-        run = run_subject(
-            task_prompt=test.task_prompt,
-            system_prompt=system_prompt,
-            model=subject_model,
-            cwd=box,
-            permission_mode=test.permission_mode,
-            timeout_sec=test.timeout_sec,
-        )
-        if run.is_error:
-            print(f"subject ERROR (exit {run.exit_code}): {run.output}")
-            return 1
-
-        # Judge while the sandbox still exists, so it can see folder state.
-        folder_state = snapshot_folder(box)
-        verdict = judge_run(
-            task_prompt=test.task_prompt,
-            rubric_text=test.rubric_text,
-            scale=test.scale,
-            model=judge_model,
-            transcript=run.transcript,
-            folder_state=folder_state,
-            output=run.output,
-            timeout_sec=test.timeout_sec,
-        )
-
-    run_id = new_run_id()
-    record = {
-        "id": run_id,
+    return {
+        "candidate_id": candidate_id,
         "timestamp": datetime.now(timezone.utc).isoformat(),
-        "test": test.name,
-        "subject_model": subject_model,
-        "judge_model": judge_model,
-        "system_prompt": system_prompt,
-        "task_prompt": test.task_prompt,
-        "score": verdict.score,
-        "justification": verdict.justification,
-        "output_preview": run.output[:_OUTPUT_PREVIEW_CHARS],
-        "folder_files": list(folder_state),
-        "num_turns": run.num_turns,
-        "subject_cost_usd": run.cost_usd,
-        "judge_cost_usd": verdict.cost_usd,
-        "total_cost_usd": run.cost_usd + verdict.cost_usd,
+        "artifact_file": artifact_filename,
+        "models": {"subject": experiment.subject_model, "judge": experiment.judge_model},
+        "fitness": result.fitness,
+        "fitness_aggregate": result.fitness_aggregate,
+        "total_cost_usd": result.total_cost_usd,
+        "tests": tests,
     }
 
-    # Heavy data (full output, transcript, folder contents) is opt-in and goes to
-    # a sidecar file so the queryable record stays small.
-    if save_transcript:
-        folder_dump = "\n\n".join(f"### {p}\n{c}" for p, c in folder_state.items())
-        sidecar = store_transcript(
-            folder,
-            run_id,
-            f"# Final answer\n{run.output}\n\n"
-            f"# Transcript\n{run.transcript}\n\n"
-            f"# Final folder state\n{folder_dump or '(none)'}\n",
-        )
-        record["transcript_file"] = sidecar.name
 
-    result_path = store_run_result(folder, record)
+def _collect_transcripts(result: CandidateResult) -> dict[str, str]:
+    transcripts: dict[str, str] = {}
+    for test in result.tests:
+        for s in test.samples:
+            transcripts[f"{test.name}-{s.index}.txt"] = (
+                f"# Final answer\n{s.output}\n\n# Transcript\n{s.transcript}\n"
+            )
+    return transcripts
 
-    print("output:")
-    print(run.output)
-    print("=" * 60)
-    print(f"score      : {verdict.score:g}  ({verdict.justification})")
-    print(f"folder     : {len(folder_state)} file(s) — {', '.join(folder_state) or 'none'}")
-    print(f"cost       : ${record['total_cost_usd']:.4f}  "
-          f"(subject ${run.cost_usd:.4f} + judge ${verdict.cost_usd:.4f})")
-    print(f"stored     : {result_path}")
-    if save_transcript:
-        print(f"transcript : {result_path.with_name(record['transcript_file'])}")
+
+def analyze_candidate(folder: Path, keep: bool = False, save_transcripts: bool = False) -> int:
+    experiment = load_experiment(folder)
+    tests = [load_test(folder, name) for name in all_test_names(folder)]
+    artifact_text = experiment.artifact_text
+    artifact_filename = f"artifact{experiment.artifact_path.suffix}"
+
+    print(f"run folder : {folder}")
+    print(f"candidate  : {experiment.name} ({artifact_filename})")
+    print(f"models     : subject={experiment.subject_model}  judge={experiment.judge_model}")
+    total_samples = sum(t.sample_count for t in tests)
+    print(f"tests      : {len(tests)} ({', '.join(t.name for t in tests)})  |  {total_samples} total samples")
+    print("=" * 64)
+
+    def progress(test, sample: SampleResult) -> None:
+        flag = " [ERR]" if sample.is_error else ""
+        print(f"[{test.name} {sample.index}/{test.sample_count}]{flag} "
+              f"score={sample.score:g}  {sample.justification}")
+
+    result = evaluate_candidate(experiment, tests, artifact_text, keep=keep, progress=progress)
+
+    candidate_id = new_id()
+    transcripts = _collect_transcripts(result) if save_transcripts else None
+    results = _build_results(candidate_id, experiment, artifact_filename, result, transcripts)
+    cand_dir = store_candidate(
+        folder, candidate_id, artifact_text, artifact_filename, results, transcripts
+    )
+
+    print("=" * 64)
+    for test in result.tests:
+        print(f"test {test.name:<16} score={test.score:6.1f}  stdev={test.stdev:5.1f}  "
+              f"weight={test.weight:g}  scores={[f'{s:g}' for s in test.scores]}")
+    print("-" * 64)
+    print(f"FITNESS    : {result.fitness:.2f}  ({result.fitness_aggregate})")
+    print(f"cost       : ${result.total_cost_usd:.4f}")
+    print(f"stored     : {cand_dir}")
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="evolve", description="Prompt Evolver")
     parser.add_argument("run_folder", help="path to the experiment run folder")
-    parser.add_argument("--test", help="test name to run (default: first test)")
     parser.add_argument(
         "--keep-runs",
         action="store_true",
-        help="keep the throwaway sandbox instead of deleting it",
+        help="keep the throwaway sandboxes instead of deleting them",
     )
     parser.add_argument(
-        "--save-transcript",
+        "--save-transcripts",
         action="store_true",
-        help="also write the full transcript/output/folder dump to a sidecar file",
+        help="also write each sample's full transcript/output to sidecar files",
     )
     args = parser.parse_args(argv)
 
-    return run_single_test(
+    return analyze_candidate(
         Path(args.run_folder).expanduser(),
-        args.test,
         keep=args.keep_runs,
-        save_transcript=args.save_transcript,
+        save_transcripts=args.save_transcripts,
     )
 
 

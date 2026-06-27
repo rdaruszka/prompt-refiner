@@ -117,20 +117,29 @@ my-experiment/
 Full schema and a worked example: [docs/RUN_FOLDER.md](docs/RUN_FOLDER.md).
 An example experiment lives in [examples/](examples/).
 
-## Repo layout (planned)
+## Repo layout
+
+Built so far (single modules, not yet subpackages):
 
 ```
 prompt_evolver/          # the Python package (engine)
   cli.py                 # `evolve` entrypoint
   config.py              # run-folder config loading/validation
-  runner/                # executes a candidate (headless Claude Code CLI)
-  judge/                 # LLM-as-judge scoring
-  refiner/               # LLM optimizer + variant fan-out
-  sampling.py            # N-run sampling + aggregation (mean/var, pass-rate)
-  loop.py                # the optimization loop + stop/budget logic
-  state.py               # results persistence + resume
+  runner.py              # executes a sample (headless Claude Code CLI) + sandbox
+  judge.py               # LLM-as-judge scoring (transcript + folder state)
+  sampling.py            # aggregation: samples->test score, tests->fitness
+  evaluate.py            # candidate analysis: all tests x N samples -> fitness
+  state.py               # results persistence (candidate-centric)
 docs/                    # design docs (this folder)
 examples/                # example run folders
+```
+
+Planned / not yet built:
+
+```
+  refiner/ (or refiner.py)  # LLM optimizer + variant fan-out
+  loop.py                   # the optimization loop + stop/budget logic
+                            # (+ resume from results/state.json)
 ```
 
 ## Conventions

@@ -15,9 +15,11 @@ class Experiment:
     """Experiment-level orchestration config (subset we currently use)."""
 
     folder: Path
+    name: str
     subject_model: str
     judge_model: str
     artifact_path: Path
+    fitness_aggregate: str
 
     @property
     def artifact_text(self) -> str:
@@ -30,12 +32,14 @@ class Test:
 
     name: str
     folder: Path
+    weight: float
     task_prompt: str
     seed: str
     timeout_sec: int
     permission_mode: str | None
     subject_model: str | None
     sample_count: int
+    sample_aggregate: str
     judge_model: str | None
     rubric_text: str
     scale: list[int]
@@ -48,9 +52,11 @@ def load_experiment(folder: Path) -> Experiment:
     models = cfg.get("models", {})
     return Experiment(
         folder=folder,
+        name=cfg.get("name", folder.name),
         subject_model=models.get("subject", "claude-opus-4-8"),
         judge_model=models.get("judge", "claude-opus-4-8"),
         artifact_path=folder / cfg["target"]["path"],
+        fitness_aggregate=cfg.get("fitness", {}).get("aggregate", "weighted_mean"),
     )
 
 
@@ -70,22 +76,29 @@ def load_test(folder: Path, name: str) -> Test:
     return Test(
         name=cfg.get("name", name),
         folder=test_dir,
+        weight=float(cfg.get("weight", 1.0)),
         task_prompt=run["task_prompt"],
         seed=run.get("seed", "seed/"),
         timeout_sec=int(run.get("timeout_sec", 120)),
         permission_mode=run.get("permission_mode"),
         subject_model=run.get("subject_model"),
         sample_count=int(samples.get("count", 1)),
+        sample_aggregate=samples.get("aggregate", "mean_variance"),
         judge_model=judge.get("model"),
         rubric_text=rubric_text,
         scale=judge.get("scale", [0, 100]),
     )
 
 
-def first_test_name(folder: Path) -> str:
-    """Return the name of the first test subfolder (alphabetical)."""
+def all_test_names(folder: Path) -> list[str]:
+    """Return every test subfolder name (alphabetical). A candidate runs all."""
     tests_dir = Path(folder) / "tests"
     names = sorted(p.name for p in tests_dir.iterdir() if (p / "config.json").exists())
     if not names:
         raise FileNotFoundError(f"no tests found under {tests_dir}")
-    return names[0]
+    return names
+
+
+def first_test_name(folder: Path) -> str:
+    """Return the name of the first test subfolder (alphabetical)."""
+    return all_test_names(folder)[0]
