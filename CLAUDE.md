@@ -148,6 +148,13 @@ examples/                # example run folders
 
 ## Commands
 
-_None yet — to be defined when the package is scaffolded. Document the real
-`evolve` invocations here as they land (e.g. `evolve run ./my-experiment`,
-`evolve estimate ./my-experiment`)._
+Install the engine in editable mode, then invoke the `evolve` console script:
+
+```sh
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e .          # editable install; `.[dev]` adds pytest
+evolve                    # currently prints "Hello World" (env smoke test)
+```
+
+Real subcommands (`evolve run ./my-experiment`, `evolve estimate
+./my-experiment`) are not implemented yet — document them here as they land.

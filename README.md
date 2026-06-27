@@ -29,7 +29,18 @@ See **[CLAUDE.md](CLAUDE.md)** for the full design and decisions, and
 
 ## Status
 
-Greenfield — design and documentation only; no implementation yet.
+Early scaffold — the package installs and the `evolve` command runs, but no
+optimization logic exists yet.
+
+## Getting started
+
+```sh
+python3 -m venv .venv
+source .venv/bin/activate
+pip install -e .
+
+evolve            # prints "Hello World" — environment smoke test
+```
 
 ## Key choices
 
