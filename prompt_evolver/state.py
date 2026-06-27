@@ -48,3 +48,19 @@ def store_candidate(
 
     (cand_dir / "results.json").write_text(json.dumps(results, indent=2))
     return cand_dir
+
+
+def store_variants(candidate_dir: Path, variants: list[str], suffix: str = ".md") -> list[Path]:
+    """Write the refiner's proposed variants under `<candidate>/proposed/`.
+
+    These are the next generation's candidate artifacts, kept next to the parent
+    that produced them until the loop evaluates them.
+    """
+    vdir = Path(candidate_dir) / "proposed"
+    vdir.mkdir(exist_ok=True)
+    paths = []
+    for i, text in enumerate(variants, start=1):
+        path = vdir / f"variant-{i}{suffix}"
+        path.write_text(text)
+        paths.append(path)
+    return paths

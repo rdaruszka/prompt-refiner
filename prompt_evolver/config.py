@@ -18,12 +18,20 @@ class Experiment:
     name: str
     subject_model: str
     judge_model: str
+    optimizer_model: str
     artifact_path: Path
+    goal_path: Path
     fitness_aggregate: str
+    variants_per_round: int
+    refiner_strategy: str
 
     @property
     def artifact_text(self) -> str:
         return self.artifact_path.read_text()
+
+    @property
+    def goal_text(self) -> str:
+        return self.goal_path.read_text()
 
 
 @dataclass
@@ -50,13 +58,18 @@ def load_experiment(folder: Path) -> Experiment:
     folder = Path(folder)
     cfg = json.loads((folder / "config.json").read_text())
     models = cfg.get("models", {})
+    refiner = cfg.get("refiner", {})
     return Experiment(
         folder=folder,
         name=cfg.get("name", folder.name),
         subject_model=models.get("subject", "claude-opus-4-8"),
         judge_model=models.get("judge", "claude-opus-4-8"),
+        optimizer_model=models.get("optimizer", "claude-opus-4-8"),
         artifact_path=folder / cfg["target"]["path"],
+        goal_path=folder / cfg.get("goal", "goal.md"),
         fitness_aggregate=cfg.get("fitness", {}).get("aggregate", "weighted_mean"),
+        variants_per_round=int(refiner.get("variants_per_round", 4)),
+        refiner_strategy=refiner.get("strategy", "feedback_hillclimb"),
     )
 
 

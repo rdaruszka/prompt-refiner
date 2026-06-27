@@ -129,6 +129,7 @@ prompt_evolver/          # the Python package (engine)
   judge.py               # LLM-as-judge scoring (transcript + folder state)
   sampling.py            # aggregation: samples->test score, tests->fitness
   evaluate.py            # candidate analysis: all tests x N samples -> fitness
+  refiner.py             # one optimizer call -> N distinct variant artifacts
   state.py               # results persistence (candidate-centric)
 docs/                    # design docs (this folder)
 examples/                # example run folders
@@ -137,8 +138,7 @@ examples/                # example run folders
 Planned / not yet built:
 
 ```
-  refiner/ (or refiner.py)  # LLM optimizer + variant fan-out
-  loop.py                   # the optimization loop + stop/budget logic
+  loop.py                   # the optimization loop + stop/budget/selection logic
                             # (+ resume from results/state.json)
 ```
 

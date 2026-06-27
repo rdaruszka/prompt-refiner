@@ -13,9 +13,11 @@ from pathlib import Path
 
 from prompt_evolver.config import Experiment, all_test_names, load_experiment, load_test
 from prompt_evolver.evaluate import CandidateResult, SampleResult, TestResult, evaluate_candidate
-from prompt_evolver.state import new_id, store_candidate
+from prompt_evolver.refiner import refine
+from prompt_evolver.state import new_id, store_candidate, store_variants
 
 _OUTPUT_PREVIEW_CHARS = 280
+_VARIANT_PREVIEW_CHARS = 200
 
 
 def _sample_record(sample: SampleResult, transcript_ref: str | None) -> dict:
@@ -83,7 +85,56 @@ def _collect_transcripts(result: CandidateResult) -> dict[str, str]:
     return transcripts
 
 
-def analyze_candidate(folder: Path, keep: bool = False, save_transcripts: bool = False) -> int:
+def _feedback_text(result: CandidateResult) -> str:
+    """Render a candidate's scores + judge critiques as refiner feedback."""
+    lines = [f"Current fitness: {result.fitness:.1f} ({result.fitness_aggregate})", ""]
+    for test in result.tests:
+        lines.append(
+            f"Test '{test.name}' (weight {test.weight:g}): "
+            f"mean score {test.score:.1f}, stdev {test.stdev:.1f}"
+        )
+        for s in test.samples:
+            lines.append(f"  - sample {s.index} scored {s.score:g}: {s.justification}")
+        lines.append("")
+    return "\n".join(lines).rstrip()
+
+
+def _refine_step(
+    experiment: Experiment,
+    artifact_text: str,
+    artifact_filename: str,
+    result: CandidateResult,
+    cand_dir: Path,
+) -> None:
+    n = experiment.variants_per_round
+    print("-" * 64)
+    print(f"refining   : optimizer={experiment.optimizer_model}  variants={n}  "
+          f"strategy={experiment.refiner_strategy}")
+
+    ref = refine(
+        goal=experiment.goal_text,
+        artifact_text=artifact_text,
+        feedback=_feedback_text(result),
+        n=n,
+        model=experiment.optimizer_model,
+    )
+
+    suffix = experiment.artifact_path.suffix
+    paths = store_variants(cand_dir, ref.variants, suffix=suffix)
+    print(f"proposed   : {len(ref.variants)} variant(s)  (refiner cost ${ref.cost_usd:.4f})")
+    if len(ref.variants) < n:
+        print(f"  note: optimizer returned {len(ref.variants)} of {n} requested")
+    for i, (variant, path) in enumerate(zip(ref.variants, paths), start=1):
+        preview = " ".join(variant[:_VARIANT_PREVIEW_CHARS].split())
+        print(f"  [{i}] {path.name}: {preview}…")
+
+
+def analyze_candidate(
+    folder: Path,
+    keep: bool = False,
+    save_transcripts: bool = False,
+    do_refine: bool = False,
+) -> int:
     experiment = load_experiment(folder)
     tests = [load_test(folder, name) for name in all_test_names(folder)]
     artifact_text = experiment.artifact_text
@@ -118,6 +169,9 @@ def analyze_candidate(folder: Path, keep: bool = False, save_transcripts: bool =
     print(f"FITNESS    : {result.fitness:.2f}  ({result.fitness_aggregate})")
     print(f"cost       : ${result.total_cost_usd:.4f}")
     print(f"stored     : {cand_dir}")
+
+    if do_refine:
+        _refine_step(experiment, artifact_text, artifact_filename, result, cand_dir)
     return 0
 
 
@@ -134,12 +188,18 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="also write each sample's full transcript/output to sidecar files",
     )
+    parser.add_argument(
+        "--refine",
+        action="store_true",
+        help="after analysis, run one refiner round to propose improved variants",
+    )
     args = parser.parse_args(argv)
 
     return analyze_candidate(
         Path(args.run_folder).expanduser(),
         keep=args.keep_runs,
         save_transcripts=args.save_transcripts,
+        do_refine=args.refine,
     )
 
 
