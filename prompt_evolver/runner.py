@@ -1,0 +1,179 @@
+"""Subject runner.
+
+Runs the headless Claude Code CLI for a single sample inside a throwaway
+sandbox, capturing not just the final answer but the **full conversation
+transcript** (every thinking block, tool call, and tool result) plus cost. The
+transcript and the post-run folder state are what the judge scores against.
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+# When `evolve` is launched from inside a Claude Code session, the parent injects
+# env markers that confuse a freshly-spawned headless `claude`. Strip them so the
+# child authenticates as a normal standalone CLI invocation.
+_SESSION_ENV_VARS = (
+    "CLAUDECODE",
+    "CLAUDE_CODE_ENTRYPOINT",
+    "CLAUDE_CODE_SESSION_ID",
+    "CLAUDE_CODE_CHILD_SESSION",
+)
+
+# Per-file and per-folder caps so a runaway file write can't blow up a snapshot.
+_MAX_FILE_CHARS = 4000
+_MAX_SNAPSHOT_FILES = 50
+
+
+def _subject_env() -> dict[str, str]:
+    """Inherited environment with parent-session markers removed."""
+    env = os.environ.copy()
+    for var in _SESSION_ENV_VARS:
+        env.pop(var, None)
+    return env
+
+
+@dataclass
+class RunResult:
+    """Captured result of a single subject run."""
+
+    output: str
+    exit_code: int
+    cost_usd: float
+    is_error: bool
+    transcript: str = ""
+    num_turns: int = 0
+    events: list[dict] = field(default_factory=list)
+
+
+def _truncate(text: str, limit: int) -> str:
+    if len(text) <= limit:
+        return text
+    return text[:limit] + f"\n…[truncated {len(text) - limit} chars]"
+
+
+def _build_transcript(events: list[dict]) -> str:
+    """Flatten the stream-json events into a readable conversation transcript."""
+    lines: list[str] = []
+    for ev in events:
+        etype = ev.get("type")
+        if etype == "assistant":
+            for block in ev.get("message", {}).get("content", []):
+                btype = block.get("type")
+                if btype == "thinking":
+                    lines.append(f"[assistant thinking] {_truncate(block.get('thinking', ''), _MAX_FILE_CHARS)}")
+                elif btype == "text":
+                    lines.append(f"[assistant] {block.get('text', '')}")
+                elif btype == "tool_use":
+                    args = json.dumps(block.get("input", {}), ensure_ascii=False)
+                    lines.append(f"[tool_use] {block.get('name', '?')}({_truncate(args, _MAX_FILE_CHARS)})")
+        elif etype == "user":
+            for block in ev.get("message", {}).get("content", []):
+                if block.get("type") == "tool_result":
+                    content = block.get("content", "")
+                    if isinstance(content, list):
+                        content = " ".join(
+                            part.get("text", "") for part in content if isinstance(part, dict)
+                        )
+                    lines.append(f"[tool_result] {_truncate(str(content), _MAX_FILE_CHARS)}")
+    return "\n".join(lines)
+
+
+def run_subject(
+    task_prompt: str,
+    system_prompt: str | None = None,
+    model: str | None = None,
+    cwd: Path | None = None,
+    permission_mode: str | None = None,
+    timeout_sec: int = 120,
+) -> RunResult:
+    """Run the headless Claude Code CLI once and capture its full result."""
+    workdir = Path(cwd) if cwd is not None else Path.cwd()
+
+    cmd = ["claude", "-p", task_prompt, "--output-format", "stream-json", "--verbose"]
+    if system_prompt is not None:
+        cmd += ["--system-prompt", system_prompt]
+    if model is not None:
+        cmd += ["--model", model]
+    if permission_mode is not None:
+        cmd += ["--permission-mode", permission_mode]
+
+    completed = subprocess.run(
+        cmd,
+        cwd=workdir,
+        capture_output=True,
+        text=True,
+        timeout=timeout_sec,
+        env=_subject_env(),
+    )
+
+    if completed.returncode != 0:
+        return RunResult(
+            output=(completed.stderr or completed.stdout).strip(),
+            exit_code=completed.returncode,
+            cost_usd=0.0,
+            is_error=True,
+        )
+
+    events = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
+    result_ev = next((e for e in reversed(events) if e.get("type") == "result"), {})
+
+    return RunResult(
+        output=str(result_ev.get("result", "")).strip(),
+        exit_code=0,
+        cost_usd=float(result_ev.get("total_cost_usd", 0.0)),
+        is_error=bool(result_ev.get("is_error", False)),
+        transcript=_build_transcript(events),
+        num_turns=int(result_ev.get("num_turns", 0)),
+        events=events,
+    )
+
+
+@contextmanager
+def sandbox(run_folder: Path, seed_dir: Path, keep: bool = False):
+    """Create a fresh throwaway sandbox, yield its path, then clean it up.
+
+    Materializes `runs/<uuid>/` under the run folder from the test's seed
+    fixture. The sandbox stays alive for the whole `with` block so the judge can
+    inspect folder state before it is deleted (unless `keep`).
+    """
+    run_folder = Path(run_folder)
+    box = run_folder / "runs" / uuid.uuid4().hex
+    seed_dir = Path(seed_dir)
+
+    if seed_dir.exists():
+        shutil.copytree(seed_dir, box)
+    else:
+        box.mkdir(parents=True)
+
+    try:
+        yield box
+    finally:
+        if not keep:
+            shutil.rmtree(box, ignore_errors=True)
+
+
+def snapshot_folder(root: Path) -> dict[str, str]:
+    """Capture the post-run folder state as {relative_path: text_content}.
+
+    Skips the `.gitkeep` placeholder; flags binary/oversized files rather than
+    dumping them. This is what the judge sees as "final folder state."
+    """
+    root = Path(root)
+    snapshot: dict[str, str] = {}
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        rel = str(path.relative_to(root))
+        if rel == ".gitkeep":
+            continue
+        try:
+            snapshot[rel] = _truncate(path.read_text(), _MAX_FILE_CHARS)
+        except (UnicodeDecodeError, OSError):
+            snapshot[rel] = "<binary or unreadable>"
+        if len(snapshot) >= _MAX_SNAPSHOT_FILES:
+            break
+    return snapshot

@@ -143,8 +143,12 @@ examples/                # example run folders
   swap (e.g. hybrid scoring, full GA) is additive.
 - Treat cost as a correctness concern: no code path should be able to launch an
   unbounded number of paid runs. Respect the budget config everywhere.
-- Persist enough per run (inputs, full output/transcript, score, model, cost)
-  that any past result is reproducible and resumable.
+- Persist a **lean** record per run by default (inputs, score, justification,
+  models, cost, output preview, folder file list) — enough to identify and
+  compare results without bloating storage. Full transcripts, complete outputs,
+  and folder-content dumps are **opt-in** (e.g. `--save-transcript`) and written
+  to sidecar files, since they are large and the refiner consumes the
+  score/critique, not raw transcripts.
 
 ## Commands
 
