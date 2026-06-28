@@ -35,6 +35,7 @@ class SampleResult:
     subject_cost_usd: float
     judge_cost_usd: float
     is_error: bool = False
+    rate_limited: bool = False
 
 
 @dataclass
@@ -95,6 +96,7 @@ def _run_one_sample(
                 subject_cost_usd=run.cost_usd,
                 judge_cost_usd=0.0,
                 is_error=True,
+                rate_limited=run.rate_limited,
             )
 
         folder_state = snapshot_folder(box)
@@ -119,6 +121,7 @@ def _run_one_sample(
         num_turns=run.num_turns,
         subject_cost_usd=run.cost_usd,
         judge_cost_usd=verdict.cost_usd,
+        rate_limited=run.rate_limited,
     )
 
 

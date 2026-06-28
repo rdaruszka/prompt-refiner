@@ -18,6 +18,7 @@ multi-survivor selection is a later step). Progress is checkpointed to
 """
 
 from collections.abc import Callable
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 
 from prompt_evolver.config import Experiment, Test
@@ -53,6 +54,21 @@ class LoopResult:
     stop_reason: str
 
 
+def _over_budget(
+    experiment: Experiment,
+    total_cost: float,
+    total_runs: int,
+    samples_per_candidate: int,
+) -> bool:
+    """True if launching one more candidate would exceed a budget cap."""
+    if experiment.max_cost_usd is not None and total_cost >= experiment.max_cost_usd:
+        return True
+    if (experiment.max_total_runs is not None
+            and total_runs + samples_per_candidate > experiment.max_total_runs):
+        return True
+    return False
+
+
 def _feedback_text(result: CandidateResult) -> str:
     """Render a candidate's scores + judge critiques as refiner feedback."""
     lines = [f"Current fitness: {result.fitness:.1f} ({result.fitness_aggregate})", ""]
@@ -80,9 +96,17 @@ def _evaluate_and_store(
     artifact_filename = f"artifact{experiment.artifact_path.suffix}"
 
     def progress(test, sample) -> None:
-        flag = " [ERR]" if sample.is_error else ""
-        log(f"      [{test.name} {sample.index}/{test.sample_count}]{flag} "
+        tags = ""
+        if sample.is_error:
+            tags += " [ERR]"
+        if sample.rate_limited:
+            tags += " [RATE-LIMIT]"
+        # Candidate id prefixes each line so parallel candidates stay readable.
+        log(f"   [{candidate_id}] {test.name} {sample.index}/{test.sample_count}{tags}  "
             f"score={sample.score:g}  {sample.justification}")
+        if sample.rate_limited:
+            log(f"   !! RATE LIMIT hit during {candidate_id} "
+                f"({test.name} sample {sample.index}) — continuing")
 
     result = evaluate_candidate(experiment, tests, artifact_text, keep=keep, progress=progress)
     transcripts = collect_transcripts(result) if save_transcripts else None
@@ -193,24 +217,59 @@ def run_loop(
         )
         total_cost += ref.cost_usd
 
+        # Evaluate this generation's variants concurrently, up to
+        # max_parallel_runs at once. Each candidate evaluates fully (all samples,
+        # judged, stored) before it counts — so the budget stops the loop at that
+        # natural boundary. We collect results in this thread as futures finish,
+        # so cost/run accounting stays single-threaded and lock-free.
+        cap = max(1, experiment.max_parallel_runs)
+        parent_id = best_id
         gen_best: tuple[str, str, CandidateResult] | None = None
         gen_cost = ref.cost_usd
-        for vi, vtext in enumerate(ref.variants, start=1):
-            if (experiment.max_total_runs is not None
-                    and total_runs + samples_per_candidate > experiment.max_total_runs):
-                log(f"      run budget reached mid-generation; evaluated {vi - 1} variant(s)")
-                break
-            cid = f"gen{gen:02d}-v{vi}-{new_id()}"
-            log(f"   variant {vi}/{len(ref.variants)}: evaluating {cid}")
-            vresult = _evaluate_and_store(
-                experiment, tests, vtext, cid, keep, save_transcripts,
-                extra={"generation": gen, "parent_id": best_id, "variant_index": vi}, log=log,
-            )
-            total_cost += vresult.total_cost_usd
-            gen_cost += vresult.total_cost_usd
-            total_runs += samples_per_candidate
-            if gen_best is None or vresult.fitness > gen_best[2].fitness:
-                gen_best = (cid, vtext, vresult)
+        budget_stop = False
+        pending_variants = iter(enumerate(ref.variants, start=1))
+        log(f"   evaluating {len(ref.variants)} variant(s), up to {cap} at once")
+
+        with ThreadPoolExecutor(max_workers=cap) as pool:
+            inflight: dict = {}
+
+            def submit_next() -> bool:
+                for vi, vtext in pending_variants:
+                    cid = f"gen{gen:02d}-v{vi}-{new_id()}"
+                    fut = pool.submit(
+                        _evaluate_and_store, experiment, tests, vtext, cid, keep,
+                        save_transcripts,
+                        {"generation": gen, "parent_id": parent_id, "variant_index": vi},
+                        log,
+                    )
+                    inflight[fut] = (cid, vtext)
+                    return True
+                return False
+
+            for _ in range(cap):
+                if not submit_next():
+                    break
+
+            while inflight:
+                done, _ = wait(inflight, return_when=FIRST_COMPLETED)
+                for fut in done:
+                    cid, vtext = inflight.pop(fut)
+                    vresult = fut.result()
+                    total_cost += vresult.total_cost_usd
+                    gen_cost += vresult.total_cost_usd
+                    total_runs += samples_per_candidate
+                    if gen_best is None or vresult.fitness > gen_best[2].fitness:
+                        gen_best = (cid, vtext, vresult)
+                    log(f"   [{cid}] complete: fitness {vresult.fitness:.2f}")
+
+                if not budget_stop and _over_budget(
+                        experiment, total_cost, total_runs, samples_per_candidate):
+                    budget_stop = True
+                    log("   budget reached — finishing in-flight variants, "
+                        "launching no more this generation")
+                if not budget_stop:
+                    while len(inflight) < cap and submit_next():
+                        pass
 
         gen_best_fitness = gen_best[2].fitness if gen_best else best_fitness
         improved = gen_best is not None and gen_best_fitness > best_fitness

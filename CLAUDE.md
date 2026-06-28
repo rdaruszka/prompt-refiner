@@ -12,9 +12,10 @@ artifact-agnostic so it can optimize arbitrary instruction text.
 > **Status:** The core loop works end to end — `evolve <run-folder>` evaluates
 > the seed, then refines → evaluates → selects across generations until the
 > target fitness, `stop.max_iterations`, or budget is hit, checkpointing to
-> `results/state.json` for resume. Greedy single-champion hill-climbing;
-> population/GA selection and parallel runs are still to come. Keep this file and
-> the `docs/` set in sync with reality as you build.
+> `results/state.json` for resume. Candidate evaluations run concurrently up to
+> `budget.max_parallel_runs`. Greedy single-champion hill-climbing;
+> population/GA selection is still to come. Keep this file and the `docs/` set in
+> sync with reality as you build.
 
 ## The core loop
 
@@ -138,9 +139,16 @@ docs/                    # design docs (this folder)
 examples/                # example run folders
 ```
 
+Parallelism: candidate evaluations within a generation run concurrently in a
+thread pool sized by `budget.max_parallel_runs` (default 1). The budget is
+checked as each candidate finishes — a natural completion point (gather →
+evaluate → store) — so going over stops launching new candidates but lets
+in-flight ones finish. Rate-limit throttling is detected and surfaced as an
+alert, not treated as fatal.
+
 Planned / not yet built: population / multi-survivor selection (currently greedy
-single-champion), parallel sample/candidate execution, and a `dry-run` cost
-estimate mode.
+single-champion), parallelism *within* a candidate (its samples still run
+sequentially), and a `dry-run` cost estimate mode.
 
 ## Conventions
 

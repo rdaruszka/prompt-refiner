@@ -28,6 +28,7 @@ class Experiment:
     max_iterations: int
     max_cost_usd: float | None
     max_total_runs: int | None
+    max_parallel_runs: int
 
     @property
     def artifact_text(self) -> str:
@@ -81,6 +82,9 @@ def load_experiment(folder: Path) -> Experiment:
         max_iterations=int(stop.get("max_iterations", 10)),
         max_cost_usd=budget.get("max_cost_usd"),
         max_total_runs=budget.get("max_total_runs"),
+        # How many candidate evaluations run at once. Defaults to 1 (sequential)
+        # so parallelism is opt-in per experiment.
+        max_parallel_runs=int(budget.get("max_parallel_runs", 1)),
     )
 
 

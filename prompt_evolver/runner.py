@@ -48,7 +48,18 @@ class RunResult:
     is_error: bool
     transcript: str = ""
     num_turns: int = 0
+    rate_limited: bool = False
     events: list[dict] = field(default_factory=list)
+
+
+def _detect_rate_limit(events: list[dict]) -> bool:
+    """True if any stream event reports a non-allowed rate-limit status."""
+    for ev in events:
+        if ev.get("type") == "rate_limit_event":
+            status = ev.get("rate_limit_info", {}).get("status")
+            if status not in (None, "allowed"):
+                return True
+    return False
 
 
 def _truncate(text: str, limit: int) -> str:
@@ -113,11 +124,14 @@ def run_subject(
     )
 
     if completed.returncode != 0:
+        text = (completed.stderr or completed.stdout).strip()
+        lowered = text.lower()
         return RunResult(
-            output=(completed.stderr or completed.stdout).strip(),
+            output=text,
             exit_code=completed.returncode,
             cost_usd=0.0,
             is_error=True,
+            rate_limited="rate limit" in lowered or "429" in lowered,
         )
 
     events = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
@@ -130,6 +144,7 @@ def run_subject(
         is_error=bool(result_ev.get("is_error", False)),
         transcript=_build_transcript(events),
         num_turns=int(result_ev.get("num_turns", 0)),
+        rate_limited=_detect_rate_limit(events),
         events=events,
     )
 
