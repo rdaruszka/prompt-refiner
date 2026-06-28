@@ -20,10 +20,12 @@ class Experiment:
     judge_model: str
     optimizer_model: str
     artifact_path: Path
+    target_type: str
     goal_path: Path
     fitness_aggregate: str
     variants_per_round: int
     refiner_strategy: str
+    refiner_timeout_sec: int
     target_fitness: float
     max_iterations: int
     max_cost_usd: float | None
@@ -73,10 +75,14 @@ def load_experiment(folder: Path) -> Experiment:
         judge_model=models.get("judge", "claude-opus-4-8"),
         optimizer_model=models.get("optimizer", "claude-opus-4-8"),
         artifact_path=folder / cfg["target"]["path"],
+        target_type=cfg["target"].get("type", "system_prompt"),
         goal_path=folder / cfg.get("goal", "goal.md"),
         fitness_aggregate=cfg.get("fitness", {}).get("aggregate", "weighted_mean"),
         variants_per_round=int(refiner.get("variants_per_round", 4)),
         refiner_strategy=refiner.get("strategy", "feedback_hillclimb"),
+        # Refining a large artifact into several full variants is slow; default
+        # generous and let the experiment override.
+        refiner_timeout_sec=int(refiner.get("timeout_sec", 600)),
         target_fitness=float(stop.get("target_fitness", 100.0)),
         # Hard cap on generations — defaults so the loop can never run unbounded.
         max_iterations=int(stop.get("max_iterations", 10)),

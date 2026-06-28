@@ -127,14 +127,24 @@ def run_subject(
     if permission_mode is not None:
         cmd += ["--permission-mode", permission_mode]
 
-    completed = subprocess.run(
-        cmd,
-        cwd=workdir,
-        capture_output=True,
-        text=True,
-        timeout=timeout_sec,
-        env=_subject_env(),
-    )
+    try:
+        completed = subprocess.run(
+            cmd,
+            cwd=workdir,
+            capture_output=True,
+            text=True,
+            timeout=timeout_sec,
+            env=_subject_env(),
+        )
+    except subprocess.TimeoutExpired:
+        # Don't let a timeout crash the whole run — surface it as an error result
+        # the caller can handle (score low / stop gracefully).
+        return RunResult(
+            output=f"timed out after {timeout_sec}s",
+            exit_code=-1,
+            cost_usd=0.0,
+            is_error=True,
+        )
 
     if completed.returncode != 0:
         text = (completed.stderr or completed.stdout).strip()
@@ -184,6 +194,40 @@ def sandbox(run_folder: Path, seed_dir: Path, keep: bool = False):
     finally:
         if not keep:
             shutil.rmtree(box, ignore_errors=True)
+
+
+def snapshot_changes(
+    root: Path,
+    baseline: Path,
+    ignore: frozenset[str] = frozenset(),
+) -> dict[str, str]:
+    """Capture only files the run created or modified vs. the seed `baseline`.
+
+    For seed-heavy experiments (e.g. a whole vault copied in) dumping the entire
+    folder would flood the judge with pre-existing files. We compare each
+    sandbox file to its seed counterpart — cheap stat (size+mtime) first, since
+    copytree preserves mtime, so untouched files skip instantly — and return
+    only what actually changed. `ignore` skips paths injected by the runner
+    itself (e.g. the candidate CLAUDE.md).
+    """
+    root, baseline = Path(root), Path(baseline)
+    changed: dict[str, str] = {}
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        rel = str(path.relative_to(root))
+        if rel == ".gitkeep" or rel in ignore:
+            continue
+        base = baseline / rel
+        if base.exists():
+            bs, ps = base.stat(), path.stat()
+            if bs.st_size == ps.st_size and int(bs.st_mtime) == int(ps.st_mtime):
+                continue  # untouched
+        try:
+            changed[rel] = _truncate(path.read_text(), _MAX_FILE_CHARS)
+        except (UnicodeDecodeError, OSError):
+            changed[rel] = "<binary or unreadable>"
+        if len(changed) >= _MAX_SNAPSHOT_FILES:
+            break
+    return changed
 
 
 def snapshot_folder(root: Path) -> dict[str, str]:

@@ -211,13 +211,23 @@ def run_loop(
             break
 
         reporter.on_refine(gen=gen, n_variants=experiment.variants_per_round)
-        ref = refine(
-            goal=experiment.goal_text,
-            artifact_text=champion_text,
-            feedback=best_feedback,
-            n=experiment.variants_per_round,
-            model=experiment.optimizer_model,
-        )
+        try:
+            ref = refine(
+                goal=experiment.goal_text,
+                artifact_text=champion_text,
+                feedback=best_feedback,
+                n=experiment.variants_per_round,
+                model=experiment.optimizer_model,
+                run_folder=experiment.folder,
+                suffix=experiment.artifact_path.suffix,
+                timeout_sec=experiment.refiner_timeout_sec,
+            )
+        except (RuntimeError, ValueError) as exc:
+            # Refiner timed out or returned nothing usable: stop cleanly with the
+            # best-so-far intact rather than crashing and losing the generation.
+            stop_reason = "refiner_failed"
+            reporter.on_message(f"refiner failed ({exc}); stopping with best so far")
+            break
         total_cost += ref.cost_usd
         reporter.on_generation_start(gen=gen, n_candidates=len(ref.variants))
 

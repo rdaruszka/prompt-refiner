@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 
 from prompt_evolver.config import Experiment, Test
 from prompt_evolver.judge import judge_run
-from prompt_evolver.runner import run_subject, sandbox, snapshot_folder
+from prompt_evolver.runner import run_subject, sandbox, snapshot_changes
 from prompt_evolver.sampling import aggregate_mean_variance, weighted_mean
 
 _OUTPUT_PREVIEW_CHARS = 280
@@ -74,9 +74,20 @@ def _run_one_sample(
     seed_dir = test.folder / test.seed
 
     with sandbox(experiment.folder, seed_dir, keep=keep) as box:
+        # Inject the candidate artifact per its type: a CLAUDE.md is written into
+        # the sandbox so Claude Code loads it natively (keeping the real agent
+        # system prompt); everything else is passed as the system prompt.
+        ignore: frozenset[str] = frozenset()
+        if experiment.target_type == "claude_md":
+            (box / "CLAUDE.md").write_text(artifact_text)
+            ignore = frozenset({"CLAUDE.md"})
+            system_prompt = None
+        else:
+            system_prompt = artifact_text
+
         run = run_subject(
             task_prompt=test.task_prompt,
-            system_prompt=artifact_text,
+            system_prompt=system_prompt,
             model=subject_model,
             cwd=box,
             permission_mode=test.permission_mode,
@@ -99,7 +110,7 @@ def _run_one_sample(
                 rate_limited=run.rate_limited,
             )
 
-        folder_state = snapshot_folder(box)
+        folder_state = snapshot_changes(box, seed_dir, ignore=ignore)
         verdict = judge_run(
             task_prompt=test.task_prompt,
             rubric_text=test.rubric_text,

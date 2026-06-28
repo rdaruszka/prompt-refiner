@@ -1,54 +1,49 @@
 """LLM refiner.
 
-Given the goal, the current artifact, and the judges' feedback, a SINGLE
-optimizer call proposes N improved, *distinct* rewrites of the artifact. One
-call (not N independent calls) is deliberate: the optimizer sees all variants it
-is producing at once and is told to make them meaningfully different, which
-avoids the near-duplicate collapse you get when N blind calls each chase the
-same obvious fix.
+Produces N improved, *distinct* variants of an artifact from the goal + judge
+feedback, in a single optimizer session.
 
-The optimizer returns each full replacement artifact between marker lines, which
-we split back out. Markdown/prose artifacts survive this far more reliably than
-being packed into JSON strings.
+Rather than have the optimizer regenerate the full artifact N times (mostly
+wasted output tokens, and slow for a large artifact), we pre-duplicate the
+current artifact into N files in a scratch workspace and have the optimizer
+**edit each copy in place**. With file-editing tools it emits targeted diffs, not
+whole documents — far cheaper and faster — and we read the edited files back as
+the variants. One session (not N) keeps the variants diverse: the optimizer sees
+all N at once and is told to make them meaningfully different.
 """
 
-import re
+import shutil
+import uuid
 from dataclasses import dataclass
+from pathlib import Path
 
 from prompt_evolver import dryrun
 from prompt_evolver.runner import run_subject
 
-_BEGIN = "=====BEGIN VARIANT====="
-_END = "=====END VARIANT====="
+_TASK = """The folder you are in contains {n} identical copies of an instruction \
+artifact, named:
+{file_list}
 
-_VARIANT_RE = re.compile(
-    re.escape(_BEGIN) + r"\s*(.*?)\s*" + re.escape(_END),
-    re.DOTALL,
-)
+Each file is a copy of the CURRENT artifact. Your job is to EDIT EACH FILE IN \
+PLACE so that each becomes a distinct, improved version of the artifact.
 
-_SYSTEM = f"""You are a prompt optimizer. You improve an instruction artifact so \
-it better achieves a stated goal, using feedback from judges who scored the \
-current version.
+# Goal the artifact should achieve
+{goal}
 
-You will be given the GOAL, the CURRENT ARTIFACT, and FEEDBACK (scores and \
-per-sample critiques). Propose several improved rewrites of the artifact.
+# Feedback on the current artifact (from judges who scored it)
+{feedback}
 
-Hard requirements:
-- Each variant must be the COMPLETE replacement artifact, ready to use as-is —
-  not a diff, note, or description of changes.
-- The variants must be MEANINGFULLY DIFFERENT from each other: distinct
-  strategies for achieving the goal, not minor rewordings of one idea. Treat
-  them as competing hypotheses you want to test against each other.
-- Directly address the critiques in the feedback.
+# Requirements
+- Edit the {n} files directly with your file-editing tools. Make targeted edits \
+that keep what already works — do NOT rewrite a file wholesale unless a section \
+genuinely needs replacing. The point is efficient, surgical improvement.
+- The {n} variants must be MEANINGFULLY DIFFERENT from each other: distinct \
+strategies for achieving the goal and addressing the feedback, not the same edit \
+repeated. Treat them as competing hypotheses to test against each other.
+- Each file must remain a complete, valid, ready-to-use artifact.
+- Only edit the {n} files listed above. Do not create or delete files.
 
-Output format — output ONLY the variants, each wrapped exactly like this with
-nothing else between or around them:
-{_BEGIN}
-<full artifact text for variant 1>
-{_END}
-{_BEGIN}
-<full artifact text for variant 2>
-{_END}"""
+When finished, briefly note the distinct approach each variant took."""
 
 
 @dataclass
@@ -58,20 +53,17 @@ class RefineResult:
     raw: str
 
 
-def _parse_variants(text: str) -> list[str]:
-    """Pull each marker-wrapped variant out of the optimizer's response."""
-    return [m.strip() for m in _VARIANT_RE.findall(text) if m.strip()]
-
-
 def refine(
     goal: str,
     artifact_text: str,
     feedback: str,
     n: int,
     model: str,
-    timeout_sec: int = 240,
+    run_folder: Path,
+    suffix: str = ".md",
+    timeout_sec: int = 600,
 ) -> RefineResult:
-    """Produce up to `n` distinct improved variants of the artifact."""
+    """Produce up to `n` distinct improved variants by editing copies in place."""
     if dryrun.enabled():
         dryrun.sleep()
         return RefineResult(
@@ -80,29 +72,34 @@ def refine(
             raw="[dry-run]",
         )
 
-    user = (
-        f"# Goal\n{goal}\n\n"
-        f"# Current artifact\n{artifact_text}\n\n"
-        f"# Feedback on the current artifact\n{feedback}\n\n"
-        f"# Your task\nProduce exactly {n} distinct, improved variants of the "
-        f"artifact, each wrapped in the {_BEGIN} / {_END} markers as instructed."
-    )
+    workspace = Path(run_folder) / "runs" / f"refine-{uuid.uuid4().hex}"
+    workspace.mkdir(parents=True, exist_ok=True)
+    try:
+        names = [f"variant-{i}{suffix}" for i in range(1, n + 1)]
+        for name in names:
+            (workspace / name).write_text(artifact_text)
 
-    result = run_subject(
-        task_prompt=user,
-        system_prompt=_SYSTEM,
-        model=model,
-        timeout_sec=timeout_sec,
-    )
-    if result.is_error:
-        raise RuntimeError(f"refiner run failed: {result.output}")
+        task = _TASK.format(
+            n=n,
+            file_list="\n".join(f"- {name}" for name in names),
+            goal=goal,
+            feedback=feedback,
+        )
+        result = run_subject(
+            task_prompt=task,
+            system_prompt=None,            # keep the full agent + its editing tools
+            model=model,
+            cwd=workspace,
+            permission_mode="bypassPermissions",
+            timeout_sec=timeout_sec,
+        )
+        if result.is_error:
+            raise RuntimeError(f"refiner run failed: {result.output}")
 
-    variants = _parse_variants(result.output)
-    if not variants:
-        raise ValueError(f"refiner produced no parseable variants:\n{result.output[:500]}")
+        variants = [(workspace / name).read_text() for name in names if (workspace / name).exists()]
+        if not variants:
+            raise ValueError("refiner left no variant files to read back")
 
-    return RefineResult(
-        variants=variants[:n],
-        cost_usd=result.cost_usd,
-        raw=result.output,
-    )
+        return RefineResult(variants=variants, cost_usd=result.cost_usd, raw=result.output)
+    finally:
+        shutil.rmtree(workspace, ignore_errors=True)

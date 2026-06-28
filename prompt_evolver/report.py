@@ -16,7 +16,10 @@ that state.
 
 import contextlib
 import threading
+import time
 from collections import deque
+
+_SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
 
 from rich.box import ROUNDED
 from rich.console import Group
@@ -129,6 +132,8 @@ class LiveReporter(Reporter):
         self._history: list[tuple[int, float, bool]] = []
         self._messages: deque[str] = deque(maxlen=4)
         self._stop_reason = None
+        self._phase: str | None = None       # a long blocking step, e.g. refining
+        self._phase_start = 0.0
 
     def live(self):
         return Live(self, refresh_per_second=8, transient=False)
@@ -159,10 +164,14 @@ class LiveReporter(Reporter):
 
     def on_refine(self, *, gen, n_variants):
         with self._lock:
-            self._messages.append(f"gen {gen}: refining champion → {n_variants} variants")
+            self._gen = gen
+            self._phase = f"refining champion → {n_variants} variants"
+            self._phase_start = time.monotonic()
+            self._messages.append(f"gen {gen}: {self._phase}")
 
     def on_generation_start(self, *, gen, n_candidates):
         with self._lock:
+            self._phase = None  # variants now have their own progress rows
             self._gen = gen
             self._gen_total = n_candidates
             self._candidates = {}
@@ -170,7 +179,8 @@ class LiveReporter(Reporter):
     def on_candidate_start(self, *, candidate_id, sample_total):
         with self._lock:
             self._candidates[candidate_id] = {
-                "done": 0, "total": sample_total, "fitness": None, "status": "running",
+                "done": 0, "total": sample_total, "fitness": None,
+                "status": "running", "start": time.monotonic(),
             }
 
     def on_sample_done(self, *, candidate_id, test_name, sample_index, sample_count,
@@ -204,6 +214,7 @@ class LiveReporter(Reporter):
 
     def on_finish(self, *, result):
         with self._lock:
+            self._phase = None
             self._stop_reason = result.stop_reason
             self._best_fitness = result.best_fitness
             self._best_id = result.best_id
@@ -213,14 +224,24 @@ class LiveReporter(Reporter):
     # --- rendering --------------------------------------------------------
     def __rich__(self):
         with self._lock:
+            now = time.monotonic()
+            spin = _SPINNER[int(now * 10) % len(_SPINNER)]
             done = sum(1 for c in self._candidates.values() if c["status"] == "done")
             gen_line = Text()
             if self._stop_reason:
-                gen_line.append(f"FINISHED — {self._stop_reason}", style="bold green")
+                gen_line.append(f"✓ FINISHED — {self._stop_reason}", style="bold green")
             else:
+                gen_line.append(f"{spin} ", style="yellow")
                 gen_line.append(f"Generation {self._gen}/{self._iterations}", style="bold")
                 gen_line.append(f"    candidates {done}/{self._gen_total}  ")
                 gen_line.append(_bar(done, self._gen_total))
+
+            # A long blocking step (e.g. refining) fires no events — show a
+            # spinner + elapsed clock so it's visibly working, not frozen.
+            activity = None
+            if self._phase and not self._stop_reason:
+                elapsed = int(now - self._phase_start)
+                activity = Text(f"{spin} {self._phase}  ({elapsed}s)", style="yellow")
 
             table = Table(box=None, expand=True, pad_edge=False)
             table.add_column("candidate", style="cyan", no_wrap=True)
@@ -231,7 +252,7 @@ class LiveReporter(Reporter):
                 if c["status"] == "done":
                     status = Text(f"{c['fitness']:.1f}", style="green")
                 else:
-                    status = Text("running…", style="yellow")
+                    status = Text(f"running… {int(now - c['start'])}s", style="yellow")
                 table.add_row(
                     _short(cid),
                     f"{c['done']}/{c['total']}",
@@ -250,6 +271,8 @@ class LiveReporter(Reporter):
                 footer.append(f"   ⚠ {self._rate_limits} rate-limit alert(s)", style="bold red")
 
             parts = [Text(self._sub, style="dim"), Text(""), gen_line]
+            if activity is not None:
+                parts.append(activity)
             if self._candidates:
                 parts += [Text(""), table]
             parts += [Text(""), Text(f"history: {hist}", style="dim"), footer]
