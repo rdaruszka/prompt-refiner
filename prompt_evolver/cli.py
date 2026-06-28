@@ -16,7 +16,6 @@ from pathlib import Path
 
 from prompt_evolver import dryrun
 from prompt_evolver.config import ConfigError, load_run_folder
-from prompt_evolver.estimate import estimate_run, render_estimate
 from prompt_evolver.loop import run_loop
 from prompt_evolver.report import make_reporter
 from prompt_evolver.state import load_state
@@ -51,11 +50,6 @@ def evolve(
         return 2
 
     _apply_overrides(experiment, args)
-
-    if args.estimate:
-        # Preflight only: price the run, spend nothing, do not execute.
-        print(render_estimate(experiment, estimate_run(experiment, tests)))
-        return 0
 
     # max_iterations override already layered onto the experiment above.
     resume = not args.fresh and load_state(folder) is not None
@@ -101,8 +95,6 @@ def main(argv: list[str] | None = None) -> int:
                         help="override refiner.survivors_per_round")
 
     # Modes / output.
-    parser.add_argument("--estimate", action="store_true",
-                        help="price the run (projected runs + rough cost) and exit; runs nothing")
     parser.add_argument("--dry-run", action="store_true",
                         help="fake every LLM call (sleep + placeholder result); spends no tokens")
     parser.add_argument("--plain", action="store_true",

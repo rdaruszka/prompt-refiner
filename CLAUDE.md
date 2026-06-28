@@ -18,7 +18,7 @@ artifact-agnostic so it can optimize arbitrary instruction text.
 > `refiner.survivors_per_round` of them seed each round (size 1 = plain
 > single-champion). Sample aggregation supports `mean_variance` and `pass_rate`;
 > fitness aggregation supports `weighted_mean`/`mean`/`min`. Budget caps cost,
-> runs, **and tokens**; `--estimate` prices a run without executing it. Full
+> runs, **and tokens**. Full
 > genetic-algorithm mode (crossover/mutation) is still to come. Keep this file
 > and the `docs/` set in sync with reality as you build.
 
@@ -78,7 +78,7 @@ These are settled; don't relitigate them without a reason. See
   configurable per project; **all default to Opus** (`claude-opus-4-8`).
 - **Config format:** JSON, inside a portable, self-contained **run folder**.
 - **Budget controls:** max parallel runs, per-experiment cost/token cap, hard
-  iteration + sample limits, and a dry-run estimate mode. LLM runs get
+  iteration + sample limits, and a dry-run mode. LLM runs get
   expensive fast — these are first-class, not afterthoughts.
 
 ## The "run folder" model
@@ -131,7 +131,7 @@ Built so far (single modules, not yet subpackages):
 
 ```
 prompt_evolver/          # the Python package (engine)
-  cli.py                 # `evolve` entrypoint + orchestration overrides + --estimate
+  cli.py                 # `evolve` entrypoint + orchestration overrides
   config.py              # run-folder config loading + fail-loud validation
   runner.py              # executes a sample (headless Claude Code CLI) + sandbox + artifact injection + runner seam
   judge.py               # LLM-as-judge scoring (transcript + folder state) + scorer seam
@@ -140,7 +140,6 @@ prompt_evolver/          # the Python package (engine)
   refiner.py             # one optimizer call -> N distinct variant artifacts
   loop.py                # optimization loop: refine/evaluate/select (elitist population) + stop/budget
   report.py              # progress reporting: live Rich UI + plain-console fallback
-  estimate.py            # cost/run-count preflight (--estimate): price a run without executing
   dryrun.py              # process-wide fake-LLM toggle for token-free UI testing
   state.py               # results persistence (candidate-centric) + resume
 docs/                    # design docs (this folder)
@@ -184,7 +183,7 @@ non-LLM scorer/runner implementations the seams are ready for.
 - Persist a **lean** record per run by default (inputs, score, justification,
   models, cost, output preview, folder file list) — enough to identify and
   compare results without bloating storage. Full transcripts, complete outputs,
-  and folder-content dumps are **opt-in** (e.g. `--save-transcript`) and written
+  and folder-content dumps are **opt-in** (e.g. `--save-transcripts`) and written
   to sidecar files, since they are large and the refiner consumes the
   score/critique, not raw transcripts.
 
@@ -198,7 +197,6 @@ pip install -e .                 # editable install; `.[dev]` adds pytest
 
 evolve ./my-experiment           # run the full optimization loop
 evolve ./my-experiment --max-iterations 0   # just evaluate the seed (no refine)
-evolve ./my-experiment --estimate           # price the run; execute nothing
 evolve ./my-experiment --fresh   # ignore results/state.json; start over
 ```
 
@@ -210,10 +208,6 @@ Flags (orchestration overrides follow CLI > config > default):
   `--max-total-tokens`, `--population-size`, `--variants-per-round`,
   `--survivors-per-round` — override the matching `stop`/`budget`/`population`/
   `refiner` config field for this launch.
-- `--estimate` — preflight: print projected candidates, sample runs, LLM
-  invocations, and rough cost from the config, then exit **without running
-  anything**. Distinct from `--dry-run` (which fakes execution); `--estimate`
-  executes nothing at all. Calibrate cost via `budget.est_cost_per_run_usd`.
 - `--dry-run` — fake every LLM call (a 1-5s sleep + placeholder result) so the
   whole loop and live UI run without spending tokens. For testing/UI work.
 - `--plain` — plain line-by-line logging instead of the live Rich UI (also the

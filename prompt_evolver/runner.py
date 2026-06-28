@@ -66,6 +66,27 @@ def _usage_tokens(result_ev: dict) -> int:
     )
 
 
+def _parse_events(stdout: str) -> list[dict]:
+    """Parse the stream-json lines, skipping any that aren't JSON objects.
+
+    The CLI may interleave a non-JSON line (a warning, an MOTD, a truncated
+    final line if the process is killed). One such line must not crash an
+    otherwise-fine run, so we skip what we can't parse rather than letting the
+    list comprehension raise.
+    """
+    events: list[dict] = []
+    for line in stdout.splitlines():
+        if not line.strip():
+            continue
+        try:
+            ev = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(ev, dict):
+            events.append(ev)
+    return events
+
+
 def _detect_rate_limit(events: list[dict]) -> bool:
     """True if any stream event reports a non-allowed rate-limit status."""
     for ev in events:
@@ -170,7 +191,7 @@ def run_subject(
             rate_limited="rate limit" in lowered or "429" in lowered,
         )
 
-    events = [json.loads(line) for line in completed.stdout.splitlines() if line.strip()]
+    events = _parse_events(completed.stdout)
     result_ev = next((e for e in reversed(events) if e.get("type") == "result"), {})
 
     return RunResult(
@@ -300,24 +321,3 @@ def snapshot_changes(
         if len(changed) >= _MAX_SNAPSHOT_FILES:
             break
     return changed
-
-
-def snapshot_folder(root: Path) -> dict[str, str]:
-    """Capture the post-run folder state as {relative_path: text_content}.
-
-    Skips the `.gitkeep` placeholder; flags binary/oversized files rather than
-    dumping them. This is what the judge sees as "final folder state."
-    """
-    root = Path(root)
-    snapshot: dict[str, str] = {}
-    for path in sorted(p for p in root.rglob("*") if p.is_file()):
-        rel = str(path.relative_to(root))
-        if rel == ".gitkeep":
-            continue
-        try:
-            snapshot[rel] = _truncate(path.read_text(), _MAX_FILE_CHARS)
-        except (UnicodeDecodeError, OSError):
-            snapshot[rel] = "<binary or unreadable>"
-        if len(snapshot) >= _MAX_SNAPSHOT_FILES:
-            break
-    return snapshot

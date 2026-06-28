@@ -147,9 +147,8 @@ config** (the search owns how tests combine).
   (hard cap on generations).
 - `budget` — `max_parallel_runs` (concurrency cap), `max_cost_usd`,
   `max_total_runs`, and `max_total_tokens` (each a hard cap that stops launching
-  new candidates once reached). `est_cost_per_run_usd` (default 0.05) only
-  calibrates the `--estimate` preflight; it does not affect a real run. These
-  are the resource knobs the CLI most often overrides.
+  new candidates once reached). These are the resource knobs the CLI most often
+  overrides.
 
 ## Test `config.json` (`tests/<name>/config.json`)
 
@@ -224,8 +223,7 @@ evolve ./my-experiment \
 
 Overridable flags: `--max-iterations`, `--target-fitness`, `--max-parallel-runs`,
 `--max-cost-usd`, `--max-total-runs`, `--max-total-tokens`, `--population-size`,
-`--variants-per-round`, `--survivors-per-round`. Use `--estimate` to preview the
-projected run count and rough cost without executing anything.
+`--variants-per-round`, `--survivors-per-round`.
 
 Precedence: **CLI flag > experiment config > built-in default.** Test-level
 evaluation settings (sampling, rubric, task) are intrinsic to the test and are

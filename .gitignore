@@ -1,6 +1,7 @@
-# Engine results written into run folders — experiment output, not source.
-# Keep example structure but ignore generated results.
+# Engine output written into run folders — experiment output, not source.
+# Keep example structure but ignore generated results and throwaway sandboxes.
 **/results/
+**/runs/
 !docs/**/results/
 
 # Python

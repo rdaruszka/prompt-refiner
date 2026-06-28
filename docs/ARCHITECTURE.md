@@ -132,9 +132,7 @@ first appears). Cost is treated as a correctness concern:
   each stop launching new candidates once reached (in-flight work finishes —
   checked at the candidate boundary).
 - `stop.max_iterations` is a hard backstop independent of score.
-- `--estimate` prints the projected run count and rough cost from the config
-  alone, executing nothing; `--dry-run` runs the whole loop with every LLM call
-  faked, spending no tokens.
+- `--dry-run` runs the whole loop with every LLM call faked, spending no tokens.
 
 Sandboxes are throwaway and isolated; headless runs should be confined to their
 sandbox dir.

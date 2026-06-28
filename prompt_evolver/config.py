@@ -52,7 +52,6 @@ class Experiment:
     max_total_runs: int | None
     max_total_tokens: int | None
     max_parallel_runs: int
-    est_cost_per_run_usd: float
 
     @property
     def artifact_text(self) -> str:
@@ -88,6 +87,30 @@ class Test:
 def _require(cond: bool, msg: str) -> None:
     if not cond:
         raise ConfigError(msg)
+
+
+# Suffixes that mark a one-line rubric value as a file reference, not inline text.
+_RUBRIC_FILE_SUFFIXES = (".md", ".markdown", ".txt", ".rst")
+
+
+def _resolve_rubric(test_dir: Path, rubric: str, cfg_path: Path) -> str:
+    """Resolve a `judge.rubric` value to its text.
+
+    Inline when it starts with '#' (markdown) or spans multiple lines;
+    otherwise a single-line value is treated as a path to a rubric file under
+    the test dir. A value that clearly names a file (a text suffix or a '/')
+    but does not exist is a hard error — fail loud here rather than silently
+    use the literal filename as the rubric and waste a paid run on it.
+    """
+    stripped = rubric.strip()
+    if stripped.startswith("#") or "\n" in stripped:
+        return rubric
+    path = test_dir / stripped
+    if path.exists():
+        return path.read_text()
+    if stripped.endswith(_RUBRIC_FILE_SUFFIXES) or "/" in stripped:
+        raise ConfigError(f"{cfg_path}: judge.rubric file not found: {path}")
+    return rubric  # short single-line inline rubric
 
 
 def load_experiment(folder: Path) -> Experiment:
@@ -185,8 +208,6 @@ def load_experiment(folder: Path) -> Experiment:
         # How many candidate evaluations run at once. Defaults to 1 (sequential)
         # so parallelism is opt-in per experiment.
         max_parallel_runs=parallel,
-        # Used only by --estimate to price a run without executing it.
-        est_cost_per_run_usd=float(budget.get("est_cost_per_run_usd", 0.05)),
     )
 
 
@@ -247,9 +268,7 @@ def load_test(folder: Path, name: str) -> Test:
 
     rubric = judge.get("rubric", "")
     _require(bool(rubric), f"{cfg_path}: judge.rubric is required")
-    rubric_text = rubric
-    if not rubric.strip().startswith("#") and (test_dir / rubric).exists():
-        rubric_text = (test_dir / rubric).read_text()
+    rubric_text = _resolve_rubric(test_dir, rubric, cfg_path)
 
     return Test(
         name=cfg.get("name", name),
@@ -278,11 +297,6 @@ def all_test_names(folder: Path) -> list[str]:
     names = sorted(p.name for p in tests_dir.iterdir() if (p / "config.json").exists())
     _require(bool(names), f"no tests found under {tests_dir}")
     return names
-
-
-def first_test_name(folder: Path) -> str:
-    """Return the name of the first test subfolder (alphabetical)."""
-    return all_test_names(folder)[0]
 
 
 def load_run_folder(folder: Path) -> tuple[Experiment, list[Test]]:

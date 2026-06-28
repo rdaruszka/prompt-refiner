@@ -119,16 +119,37 @@ def _run_one_sample(
             )
 
         folder_state = snapshot_changes(box, seed_dir, ignore=ignore)
-        verdict = score_run(
-            task_prompt=test.task_prompt,
-            rubric_text=test.rubric_text,
-            scale=test.scale,
-            model=judge_model,
-            transcript=run.transcript,
-            folder_state=folder_state,
-            output=run.output,
-            timeout_sec=test.timeout_sec,
-        )
+        try:
+            verdict = score_run(
+                task_prompt=test.task_prompt,
+                rubric_text=test.rubric_text,
+                scale=test.scale,
+                model=judge_model,
+                transcript=run.transcript,
+                folder_state=folder_state,
+                output=run.output,
+                timeout_sec=test.timeout_sec,
+            )
+        except (RuntimeError, ValueError) as exc:
+            # A judge infra failure (rate limit / 429, timeout, unparseable
+            # verdict) must not crash the whole experiment — mirror the
+            # subject-error path: score at the bottom of the scale and surface
+            # the cause (incl. the rate-limit flag) instead of propagating.
+            lowered = str(exc).lower()
+            return SampleResult(
+                index=index,
+                score=float(test.scale[0]),
+                justification=f"judge error: {str(exc)[:200]}",
+                output=run.output,
+                transcript=run.transcript,
+                folder_files=list(folder_state),
+                num_turns=run.num_turns,
+                subject_cost_usd=run.cost_usd,
+                judge_cost_usd=0.0,
+                tokens=run.tokens,
+                is_error=True,
+                rate_limited="rate limit" in lowered or "429" in lowered,
+            )
 
     return SampleResult(
         index=index,
