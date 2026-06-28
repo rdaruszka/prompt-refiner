@@ -12,8 +12,10 @@ import argparse
 import sys
 from pathlib import Path
 
+from prompt_evolver import dryrun
 from prompt_evolver.config import all_test_names, load_experiment, load_test
 from prompt_evolver.loop import run_loop
+from prompt_evolver.report import make_reporter
 from prompt_evolver.state import load_state
 
 
@@ -23,6 +25,7 @@ def evolve(
     keep: bool = False,
     save_transcripts: bool = False,
     fresh: bool = False,
+    plain: bool = False,
 ) -> int:
     experiment = load_experiment(folder)
     tests = [load_test(folder, name) for name in all_test_names(folder)]
@@ -31,41 +34,19 @@ def evolve(
     iterations = experiment.max_iterations if max_iterations is None else max_iterations
     resume = not fresh and load_state(folder) is not None
 
-    samples_per_candidate = sum(t.sample_count for t in tests)
-    print(f"run folder : {folder}")
-    print(f"candidate  : {experiment.name}")
-    print(f"models     : subject={experiment.subject_model}  judge={experiment.judge_model}  "
-          f"optimizer={experiment.optimizer_model}")
-    print(f"tests      : {len(tests)} ({', '.join(t.name for t in tests)})  |  "
-          f"{samples_per_candidate} samples/candidate")
-    print(f"stop       : max_iterations={iterations}  target_fitness={experiment.target_fitness:g}")
-    budget = []
-    if experiment.max_cost_usd is not None:
-        budget.append(f"max_cost=${experiment.max_cost_usd:g}")
-    if experiment.max_total_runs is not None:
-        budget.append(f"max_runs={experiment.max_total_runs}")
-    print(f"budget     : {', '.join(budget) or 'none'}{'  (resuming)' if resume else ''}")
-    print("=" * 64)
+    # Live UI on a real terminal; plain logging when piped / forced.
+    reporter = make_reporter(plain=plain or not sys.stdout.isatty())
 
-    result = run_loop(
-        experiment,
-        tests,
-        max_iterations=iterations,
-        keep=keep,
-        save_transcripts=save_transcripts,
-        resume=resume,
-    )
-
-    print("=" * 64)
-    print("generation history:")
-    for g in result.generations:
-        mark = "*" if g.improved else " "
-        print(f"  {mark} gen {g.index:<2} fitness={g.fitness:6.2f}  ${g.cost_usd:.4f}  {g.candidate_id}")
-    print("-" * 64)
-    print(f"STOPPED    : {result.stop_reason}")
-    print(f"BEST       : {result.best_fitness:.2f}  ({result.best_id})")
-    print(f"total      : {result.total_runs} runs, ${result.total_cost_usd:.4f}")
-    print(f"artifact   : {folder}/results/candidates/{result.best_id}/")
+    with reporter.live():
+        run_loop(
+            experiment,
+            tests,
+            max_iterations=iterations,
+            keep=keep,
+            save_transcripts=save_transcripts,
+            resume=resume,
+            reporter=reporter,
+        )
     return 0
 
 
@@ -77,6 +58,16 @@ def main(argv: list[str] | None = None) -> int:
         type=int,
         default=None,
         help="override stop.max_iterations (0 = just evaluate the seed)",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="fake every LLM call (sleep + placeholder result); spends no tokens",
+    )
+    parser.add_argument(
+        "--plain",
+        action="store_true",
+        help="plain line logging instead of the live UI",
     )
     parser.add_argument(
         "--keep-runs",
@@ -95,12 +86,16 @@ def main(argv: list[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    if args.dry_run:
+        dryrun.enable()
+
     return evolve(
         Path(args.run_folder).expanduser(),
         max_iterations=args.max_iterations,
         keep=args.keep_runs,
         save_transcripts=args.save_transcripts,
         fresh=args.fresh,
+        plain=args.plain,
     )
 
 

@@ -134,10 +134,14 @@ prompt_evolver/          # the Python package (engine)
   evaluate.py            # candidate analysis: all tests x N samples -> fitness
   refiner.py             # one optimizer call -> N distinct variant artifacts
   loop.py                # optimization loop: refine/evaluate/select + stop/budget
+  report.py              # progress reporting: live Rich UI + plain-console fallback
+  dryrun.py              # process-wide fake-LLM toggle for token-free UI testing
   state.py               # results persistence (candidate-centric) + resume
 docs/                    # design docs (this folder)
 examples/                # example run folders
 ```
+
+The only runtime dependency is `rich` (the live UI).
 
 Parallelism: candidate evaluations within a generation run concurrently in a
 thread pool sized by `budget.max_parallel_runs` (default 1). The budget is
@@ -148,7 +152,8 @@ alert, not treated as fatal.
 
 Planned / not yet built: population / multi-survivor selection (currently greedy
 single-champion), parallelism *within* a candidate (its samples still run
-sequentially), and a `dry-run` cost estimate mode.
+sequentially), and a cost-*estimate* / preflight mode (distinct from `--dry-run`,
+which fakes execution — an estimator would price a run without executing it).
 
 ## Conventions
 
@@ -184,11 +189,19 @@ Flags (orchestration overrides follow CLI > config > default):
 
 - `--max-iterations N` — override `stop.max_iterations` (the "don't loop more
   than X times" cap). `0` evaluates the seed only.
+- `--dry-run` — fake every LLM call (a 1-5s sleep + placeholder result) so the
+  whole loop and live UI run without spending tokens. For testing/UI work.
+- `--plain` — plain line-by-line logging instead of the live Rich UI (also the
+  automatic choice when output isn't a TTY, e.g. piped or in CI).
 - `--fresh` — ignore an existing `results/state.json` and start a new run.
   Without it, a run **resumes** from the last checkpoint.
 - `--keep-runs` — keep the throwaway sandboxes for inspection.
 - `--save-transcripts` — also write each sample's full transcript/output to
   per-candidate sidecar files (otherwise only a lean record is stored).
+
+By default `evolve` shows a **live status panel** (current generation, candidates
+done/total, each running candidate's sample progress, best fitness, cost,
+rate-limit alerts) that updates in place.
 
 The loop stops on the first of: `stop.target_fitness` reached,
 `stop.max_iterations` generations, or a `budget` cap (`max_cost_usd` /

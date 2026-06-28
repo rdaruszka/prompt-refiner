@@ -9,7 +9,7 @@ description = "Automated prompt builder/refiner that iteratively scores and rewr
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
-dependencies = []
+dependencies = ["rich>=13"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]

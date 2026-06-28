@@ -15,6 +15,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from prompt_evolver import dryrun
+
 # When `evolve` is launched from inside a Claude Code session, the parent injects
 # env markers that confuse a freshly-spawned headless `claude`. Strip them so the
 # child authenticates as a normal standalone CLI invocation.
@@ -104,6 +106,17 @@ def run_subject(
     timeout_sec: int = 120,
 ) -> RunResult:
     """Run the headless Claude Code CLI once and capture its full result."""
+    if dryrun.enabled():
+        dryrun.sleep()
+        return RunResult(
+            output="[dry-run] placeholder subject answer",
+            exit_code=0,
+            cost_usd=dryrun.fake_cost(),
+            is_error=False,
+            transcript="[dry-run] placeholder transcript",
+            num_turns=1,
+        )
+
     workdir = Path(cwd) if cwd is not None else Path.cwd()
 
     cmd = ["claude", "-p", task_prompt, "--output-format", "stream-json", "--verbose"]

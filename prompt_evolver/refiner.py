@@ -15,6 +15,7 @@ being packed into JSON strings.
 import re
 from dataclasses import dataclass
 
+from prompt_evolver import dryrun
 from prompt_evolver.runner import run_subject
 
 _BEGIN = "=====BEGIN VARIANT====="
@@ -71,6 +72,14 @@ def refine(
     timeout_sec: int = 240,
 ) -> RefineResult:
     """Produce up to `n` distinct improved variants of the artifact."""
+    if dryrun.enabled():
+        dryrun.sleep()
+        return RefineResult(
+            variants=[f"[dry-run] placeholder variant {i} of the artifact" for i in range(1, n + 1)],
+            cost_usd=dryrun.fake_cost(),
+            raw="[dry-run]",
+        )
+
     user = (
         f"# Goal\n{goal}\n\n"
         f"# Current artifact\n{artifact_text}\n\n"

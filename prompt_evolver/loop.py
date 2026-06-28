@@ -17,9 +17,8 @@ multi-survivor selection is a later step). Progress is checkpointed to
 `results/state.json` after every generation so a later run can resume.
 """
 
-from collections.abc import Callable
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from prompt_evolver.config import Experiment, Test
 from prompt_evolver.evaluate import (
@@ -29,9 +28,8 @@ from prompt_evolver.evaluate import (
     evaluate_candidate,
 )
 from prompt_evolver.refiner import refine
+from prompt_evolver.report import Reporter
 from prompt_evolver.state import load_state, new_id, store_candidate, store_state
-
-LogFn = Callable[[str], None]
 
 
 @dataclass
@@ -91,22 +89,18 @@ def _evaluate_and_store(
     keep: bool,
     save_transcripts: bool,
     extra: dict,
-    log: LogFn,
+    reporter: Reporter,
 ) -> CandidateResult:
     artifact_filename = f"artifact{experiment.artifact_path.suffix}"
+    sample_total = sum(t.sample_count for t in tests)
+    reporter.on_candidate_start(candidate_id=candidate_id, sample_total=sample_total)
 
     def progress(test, sample) -> None:
-        tags = ""
-        if sample.is_error:
-            tags += " [ERR]"
-        if sample.rate_limited:
-            tags += " [RATE-LIMIT]"
-        # Candidate id prefixes each line so parallel candidates stay readable.
-        log(f"   [{candidate_id}] {test.name} {sample.index}/{test.sample_count}{tags}  "
-            f"score={sample.score:g}  {sample.justification}")
-        if sample.rate_limited:
-            log(f"   !! RATE LIMIT hit during {candidate_id} "
-                f"({test.name} sample {sample.index}) — continuing")
+        reporter.on_sample_done(
+            candidate_id=candidate_id, test_name=test.name,
+            sample_index=sample.index, sample_count=test.sample_count,
+            score=sample.score, is_error=sample.is_error, rate_limited=sample.rate_limited,
+        )
 
     result = evaluate_candidate(experiment, tests, artifact_text, keep=keep, progress=progress)
     transcripts = collect_transcripts(result) if save_transcripts else None
@@ -115,6 +109,8 @@ def _evaluate_and_store(
         with_transcripts=save_transcripts, extra=extra,
     )
     store_candidate(experiment.folder, candidate_id, artifact_text, artifact_filename, record, transcripts)
+    reporter.on_candidate_done(
+        candidate_id=candidate_id, fitness=result.fitness, cost_usd=result.total_cost_usd)
     return result
 
 
@@ -151,11 +147,17 @@ def run_loop(
     keep: bool = False,
     save_transcripts: bool = False,
     resume: bool = False,
-    log: LogFn = print,
+    reporter: Reporter | None = None,
 ) -> LoopResult:
+    reporter = reporter or Reporter()
     folder = experiment.folder
     artifact_filename = f"artifact{experiment.artifact_path.suffix}"
     samples_per_candidate = sum(t.sample_count for t in tests)
+
+    reporter.on_start(
+        experiment=experiment, test_names=[t.name for t in tests],
+        samples_per_candidate=samples_per_candidate, iterations=max_iterations, resume=resume,
+    )
 
     history: list[Generation] = []
     total_cost = 0.0
@@ -171,16 +173,17 @@ def run_loop(
         total_runs = prior.get("total_runs", 0)
         history = [Generation(**g) for g in prior.get("history", [])]
         generations_done = prior.get("generations_done", 0)
-        log(f"resuming from {best_id}: fitness {best_fitness:.2f}, "
-            f"{generations_done} generation(s) done, ${total_cost:.4f} spent")
+        reporter.on_resume(
+            best_id=best_id, best_fitness=best_fitness,
+            generations_done=generations_done, total_cost=total_cost)
     else:
         # Generation 0: the seed candidate.
         champion_text = experiment.artifact_text
         best_id = f"gen00-{new_id()}"
-        log(f"gen 0 (seed): evaluating {best_id}")
+        reporter.on_generation_start(gen=0, n_candidates=1)
         result = _evaluate_and_store(
             experiment, tests, champion_text, best_id, keep, save_transcripts,
-            extra={"generation": 0, "parent_id": None}, log=log,
+            extra={"generation": 0, "parent_id": None}, reporter=reporter,
         )
         total_cost += result.total_cost_usd
         total_runs += samples_per_candidate
@@ -188,7 +191,7 @@ def run_loop(
         best_feedback = _feedback_text(result)
         generations_done = 0
         history.append(Generation(0, best_id, best_fitness, True, result.total_cost_usd))
-        log(f"gen 0: fitness {best_fitness:.2f}")
+        reporter.on_generation_done(gen=0, best_fitness=best_fitness, improved=True)
         store_state(folder, _state_dict(
             experiment, best_id, best_fitness, best_feedback, 0,
             total_cost, total_runs, "in_progress", history))
@@ -207,7 +210,7 @@ def run_loop(
             stop_reason = "run_budget_reached"
             break
 
-        log(f"gen {gen}: refining champion -> {experiment.variants_per_round} variants")
+        reporter.on_refine(gen=gen, n_variants=experiment.variants_per_round)
         ref = refine(
             goal=experiment.goal_text,
             artifact_text=champion_text,
@@ -216,6 +219,7 @@ def run_loop(
             model=experiment.optimizer_model,
         )
         total_cost += ref.cost_usd
+        reporter.on_generation_start(gen=gen, n_candidates=len(ref.variants))
 
         # Evaluate this generation's variants concurrently, up to
         # max_parallel_runs at once. Each candidate evaluates fully (all samples,
@@ -228,7 +232,6 @@ def run_loop(
         gen_cost = ref.cost_usd
         budget_stop = False
         pending_variants = iter(enumerate(ref.variants, start=1))
-        log(f"   evaluating {len(ref.variants)} variant(s), up to {cap} at once")
 
         with ThreadPoolExecutor(max_workers=cap) as pool:
             inflight: dict = {}
@@ -240,7 +243,7 @@ def run_loop(
                         _evaluate_and_store, experiment, tests, vtext, cid, keep,
                         save_transcripts,
                         {"generation": gen, "parent_id": parent_id, "variant_index": vi},
-                        log,
+                        reporter,
                     )
                     inflight[fut] = (cid, vtext)
                     return True
@@ -260,13 +263,12 @@ def run_loop(
                     total_runs += samples_per_candidate
                     if gen_best is None or vresult.fitness > gen_best[2].fitness:
                         gen_best = (cid, vtext, vresult)
-                    log(f"   [{cid}] complete: fitness {vresult.fitness:.2f}")
 
                 if not budget_stop and _over_budget(
                         experiment, total_cost, total_runs, samples_per_candidate):
                     budget_stop = True
-                    log("   budget reached — finishing in-flight variants, "
-                        "launching no more this generation")
+                    reporter.on_message("budget reached — finishing in-flight variants, "
+                                        "launching no more this generation")
                 if not budget_stop:
                     while len(inflight) < cap and submit_next():
                         pass
@@ -281,8 +283,7 @@ def run_loop(
         generations_done = gen
         history.append(Generation(
             gen, gen_best[0] if gen_best else None, gen_best_fitness, improved, gen_cost))
-        log(f"gen {gen}: best variant {gen_best_fitness:.2f}  "
-            f"({'improved' if improved else 'no improvement'}; champion {best_fitness:.2f})")
+        reporter.on_generation_done(gen=gen, best_fitness=best_fitness, improved=improved)
         store_state(folder, _state_dict(
             experiment, best_id, best_fitness, best_feedback, generations_done,
             total_cost, total_runs, "in_progress", history))
@@ -295,7 +296,7 @@ def run_loop(
         experiment, best_id, best_fitness, best_feedback, generations_done,
         total_cost, total_runs, stop_reason, history))
 
-    return LoopResult(
+    result = LoopResult(
         best_id=best_id,
         best_fitness=best_fitness,
         best_artifact=champion_text,
@@ -304,3 +305,5 @@ def run_loop(
         total_runs=total_runs,
         stop_reason=stop_reason,
     )
+    reporter.on_finish(result=result)
+    return result

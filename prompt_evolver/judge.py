@@ -7,9 +7,11 @@ then emits a JSON verdict.
 """
 
 import json
+import random
 import re
 from dataclasses import dataclass
 
+from prompt_evolver import dryrun
 from prompt_evolver.runner import run_subject
 
 _JUDGE_SYSTEM = """You are a strict evaluation judge. You will be given a rubric, \
@@ -79,6 +81,14 @@ def judge_run(
     timeout_sec: int = 120,
 ) -> Verdict:
     """Score one subject run (transcript + folder state) against the rubric."""
+    if dryrun.enabled():
+        dryrun.sleep()
+        return Verdict(
+            score=float(random.randint(int(scale[0]), int(scale[1]))),
+            justification="[dry-run] placeholder verdict",
+            cost_usd=dryrun.fake_cost(),
+        )
+
     user = (
         f"# Rubric\n{rubric_text}\n\n"
         f"# Scale\nScore on an integer scale from {scale[0]} to {scale[1]}.\n\n"
