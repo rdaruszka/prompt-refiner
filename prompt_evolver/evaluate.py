@@ -13,11 +13,14 @@ No optimization loop here — this is the unit the loop will call per candidate.
 
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 from prompt_evolver.config import Experiment, Test
 from prompt_evolver.judge import judge_run
 from prompt_evolver.runner import run_subject, sandbox, snapshot_folder
 from prompt_evolver.sampling import aggregate_mean_variance, weighted_mean
+
+_OUTPUT_PREVIEW_CHARS = 280
 
 
 @dataclass
@@ -161,3 +164,72 @@ def evaluate_candidate(
         tests=test_results,
         total_cost_usd=sum(t.cost_usd for t in test_results),
     )
+
+
+def collect_transcripts(result: CandidateResult) -> dict[str, str]:
+    """Map `<test>-<sample>.txt` -> full transcript/output, for opt-in sidecars."""
+    transcripts: dict[str, str] = {}
+    for test in result.tests:
+        for s in test.samples:
+            transcripts[f"{test.name}-{s.index}.txt"] = (
+                f"# Final answer\n{s.output}\n\n# Transcript\n{s.transcript}\n"
+            )
+    return transcripts
+
+
+def _sample_record(sample: SampleResult, transcript_ref: str | None) -> dict:
+    rec = {
+        "index": sample.index,
+        "score": sample.score,
+        "justification": sample.justification,
+        "output_preview": sample.output[:_OUTPUT_PREVIEW_CHARS],
+        "folder_files": sample.folder_files,
+        "num_turns": sample.num_turns,
+        "subject_cost_usd": sample.subject_cost_usd,
+        "judge_cost_usd": sample.judge_cost_usd,
+        "is_error": sample.is_error,
+    }
+    if transcript_ref is not None:
+        rec["transcript_file"] = transcript_ref
+    return rec
+
+
+def candidate_record(
+    experiment: Experiment,
+    candidate_id: str,
+    artifact_filename: str,
+    result: CandidateResult,
+    with_transcripts: bool = False,
+    extra: dict | None = None,
+) -> dict:
+    """Build the lean, JSON-serializable results record for one candidate."""
+    tests = []
+    for test in result.tests:
+        samples = []
+        for s in test.samples:
+            ref = f"transcripts/{test.name}-{s.index}.txt" if with_transcripts else None
+            samples.append(_sample_record(s, ref))
+        tests.append({
+            "name": test.name,
+            "weight": test.weight,
+            "aggregate": test.aggregate,
+            "score": test.score,
+            "stdev": test.stdev,
+            "scores": test.scores,
+            "cost_usd": test.cost_usd,
+            "samples": samples,
+        })
+
+    record = {
+        "candidate_id": candidate_id,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "artifact_file": artifact_filename,
+        "models": {"subject": experiment.subject_model, "judge": experiment.judge_model},
+        "fitness": result.fitness,
+        "fitness_aggregate": result.fitness_aggregate,
+        "total_cost_usd": result.total_cost_usd,
+        "tests": tests,
+    }
+    if extra:
+        record.update(extra)
+    return record

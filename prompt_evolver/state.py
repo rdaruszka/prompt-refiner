@@ -22,6 +22,26 @@ def new_id() -> str:
     return f"{stamp}-{uuid.uuid4().hex[:6]}"
 
 
+def state_path(run_folder: Path) -> Path:
+    return Path(run_folder) / "results" / "state.json"
+
+
+def store_state(run_folder: Path, state: dict) -> Path:
+    """Write the loop checkpoint (best-so-far, generations, cost) for resume."""
+    path = state_path(run_folder)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(state, indent=2))
+    return path
+
+
+def load_state(run_folder: Path) -> dict | None:
+    """Load the resume checkpoint if one exists, else None."""
+    path = state_path(run_folder)
+    if not path.exists():
+        return None
+    return json.loads(path.read_text())
+
+
 def store_candidate(
     run_folder: Path,
     candidate_id: str,

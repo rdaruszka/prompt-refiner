@@ -9,10 +9,12 @@ The primary target is **prompts for Claude Code itself** (system prompts,
 `CLAUDE.md` files, slash commands, subagent definitions), but the design stays
 artifact-agnostic so it can optimize arbitrary instruction text.
 
-> **Status:** Greenfield. This repo currently contains documentation and design
-> only — no implementation yet. When you start building, keep this file and the
-> `docs/` set in sync with reality, and delete any "planned / not yet built"
-> caveats as they become true.
+> **Status:** The core loop works end to end — `evolve <run-folder>` evaluates
+> the seed, then refines → evaluates → selects across generations until the
+> target fitness, `stop.max_iterations`, or budget is hit, checkpointing to
+> `results/state.json` for resume. Greedy single-champion hill-climbing;
+> population/GA selection and parallel runs are still to come. Keep this file and
+> the `docs/` set in sync with reality as you build.
 
 ## The core loop
 
@@ -130,17 +132,15 @@ prompt_evolver/          # the Python package (engine)
   sampling.py            # aggregation: samples->test score, tests->fitness
   evaluate.py            # candidate analysis: all tests x N samples -> fitness
   refiner.py             # one optimizer call -> N distinct variant artifacts
-  state.py               # results persistence (candidate-centric)
+  loop.py                # optimization loop: refine/evaluate/select + stop/budget
+  state.py               # results persistence (candidate-centric) + resume
 docs/                    # design docs (this folder)
 examples/                # example run folders
 ```
 
-Planned / not yet built:
-
-```
-  loop.py                   # the optimization loop + stop/budget/selection logic
-                            # (+ resume from results/state.json)
-```
+Planned / not yet built: population / multi-survivor selection (currently greedy
+single-champion), parallel sample/candidate execution, and a `dry-run` cost
+estimate mode.
 
 ## Conventions
 
@@ -161,13 +161,27 @@ Planned / not yet built:
 
 ## Commands
 
-Install the engine in editable mode, then invoke the `evolve` console script:
+Install the engine in editable mode, then point `evolve` at a run folder:
 
 ```sh
 python3 -m venv .venv && source .venv/bin/activate
-pip install -e .          # editable install; `.[dev]` adds pytest
-evolve                    # currently prints "Hello World" (env smoke test)
+pip install -e .                 # editable install; `.[dev]` adds pytest
+
+evolve ./my-experiment           # run the full optimization loop
+evolve ./my-experiment --max-iterations 0   # just evaluate the seed (no refine)
+evolve ./my-experiment --fresh   # ignore results/state.json; start over
 ```
 
-Real subcommands (`evolve run ./my-experiment`, `evolve estimate
-./my-experiment`) are not implemented yet — document them here as they land.
+Flags (orchestration overrides follow CLI > config > default):
+
+- `--max-iterations N` — override `stop.max_iterations` (the "don't loop more
+  than X times" cap). `0` evaluates the seed only.
+- `--fresh` — ignore an existing `results/state.json` and start a new run.
+  Without it, a run **resumes** from the last checkpoint.
+- `--keep-runs` — keep the throwaway sandboxes for inspection.
+- `--save-transcripts` — also write each sample's full transcript/output to
+  per-candidate sidecar files (otherwise only a lean record is stored).
+
+The loop stops on the first of: `stop.target_fitness` reached,
+`stop.max_iterations` generations, or a `budget` cap (`max_cost_usd` /
+`max_total_runs`). Not yet implemented: a `dry-run`/estimate mode.

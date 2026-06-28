@@ -7,6 +7,7 @@ then emits a JSON verdict.
 """
 
 import json
+import re
 from dataclasses import dataclass
 
 from prompt_evolver.runner import run_subject
@@ -18,7 +19,12 @@ working folder after the run. Score the run according to the rubric, considering
 everything the assistant did and produced — not just its closing message.
 
 Respond with ONLY a JSON object on a single line, no prose, no code fences:
-{"score": <integer in the rubric's scale>, "justification": "<one sentence>"}"""
+{"score": <integer in the rubric's scale>, "justification": "<one sentence>"}
+Do NOT use double-quote characters inside the justification text; if you need to
+quote something, use single quotes."""
+
+_SCORE_RE = re.compile(r'"score"\s*:\s*(-?\d+(?:\.\d+)?)')
+_JUSTIFICATION_RE = re.compile(r'"justification"\s*:\s*"(.*)"', re.DOTALL)
 
 
 @dataclass
@@ -28,13 +34,29 @@ class Verdict:
     cost_usd: float = 0.0
 
 
-def _extract_json(text: str) -> dict:
-    """Pull the first {...} JSON object out of the judge's text response."""
+def _parse_verdict(text: str) -> tuple[float, str]:
+    """Extract (score, justification) from the judge's response, robustly.
+
+    Tries strict JSON first; falls back to regex when the model leaves an
+    unescaped quote in the justification (common enough that strict parsing
+    alone crashes long runs). The score is required; the justification is
+    best-effort.
+    """
     start = text.find("{")
     end = text.rfind("}")
-    if start == -1 or end == -1 or end < start:
-        raise ValueError(f"no JSON object in judge output: {text!r}")
-    return json.loads(text[start : end + 1])
+    if start != -1 and end > start:
+        try:
+            parsed = json.loads(text[start : end + 1])
+            return float(parsed["score"]), str(parsed.get("justification", ""))
+        except (ValueError, KeyError, TypeError):
+            pass  # fall through to regex
+
+    score_match = _SCORE_RE.search(text)
+    if not score_match:
+        raise ValueError(f"no score found in judge output: {text!r}")
+    just_match = _JUSTIFICATION_RE.search(text)
+    justification = just_match.group(1).strip().rstrip('"}') if just_match else ""
+    return float(score_match.group(1)), justification
 
 
 def _render_folder_state(folder_state: dict[str, str]) -> str:
@@ -75,9 +97,5 @@ def judge_run(
     if result.is_error:
         raise RuntimeError(f"judge run failed: {result.output}")
 
-    parsed = _extract_json(result.output)
-    return Verdict(
-        score=float(parsed["score"]),
-        justification=str(parsed.get("justification", "")),
-        cost_usd=result.cost_usd,
-    )
+    score, justification = _parse_verdict(result.output)
+    return Verdict(score=score, justification=justification, cost_usd=result.cost_usd)

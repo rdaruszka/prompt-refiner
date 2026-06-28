@@ -24,6 +24,10 @@ class Experiment:
     fitness_aggregate: str
     variants_per_round: int
     refiner_strategy: str
+    target_fitness: float
+    max_iterations: int
+    max_cost_usd: float | None
+    max_total_runs: int | None
 
     @property
     def artifact_text(self) -> str:
@@ -59,6 +63,8 @@ def load_experiment(folder: Path) -> Experiment:
     cfg = json.loads((folder / "config.json").read_text())
     models = cfg.get("models", {})
     refiner = cfg.get("refiner", {})
+    stop = cfg.get("stop", {})
+    budget = cfg.get("budget", {})
     return Experiment(
         folder=folder,
         name=cfg.get("name", folder.name),
@@ -70,6 +76,11 @@ def load_experiment(folder: Path) -> Experiment:
         fitness_aggregate=cfg.get("fitness", {}).get("aggregate", "weighted_mean"),
         variants_per_round=int(refiner.get("variants_per_round", 4)),
         refiner_strategy=refiner.get("strategy", "feedback_hillclimb"),
+        target_fitness=float(stop.get("target_fitness", 100.0)),
+        # Hard cap on generations — defaults so the loop can never run unbounded.
+        max_iterations=int(stop.get("max_iterations", 10)),
+        max_cost_usd=budget.get("max_cost_usd"),
+        max_total_runs=budget.get("max_total_runs"),
     )
 
 
