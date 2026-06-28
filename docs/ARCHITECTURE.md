@@ -107,13 +107,15 @@ population selection + mutation/crossover. Don't build full GA now, but don't
 design it out either.
 
 ### State (`state.py`)
-Persists everything into `results/` so experiments are resumable and auditable:
-- `state.json` — generation history, best-so-far artifact + score, cumulative
-  cost, and enough to resume mid-experiment.
-- `runs/` — one record per individual run: the exact artifact, the full
-  output/transcript, the judge score + critique, model, and cost.
-- `candidates/` — saved artifact variants by generation, so any candidate can be
-  re-inspected or re-run.
+Persists everything into `results/` so experiments are resumable and auditable.
+Storage is **candidate-centric** (the artifact is stored once per candidate, not
+duplicated per sample):
+- `state.json` — generation history, best-so-far, the current **population**
+  (member ids + fitness + feedback), cumulative cost / runs / tokens, and enough
+  to resume mid-experiment (the population is rebuilt by reading each member's
+  artifact back from its candidate folder).
+- `candidates/<id>/` — per candidate: the artifact (once), `results.json`
+  (fitness + per-test + per-sample scores), and opt-in `transcripts/` sidecars.
 
 On startup, if `results/state.json` exists, resume from it rather than starting
 cold — this is the "start from a more advanced state" requirement.
@@ -126,12 +128,13 @@ Claude Code session (the multi-test dimension makes this grow faster than it
 first appears). Cost is treated as a correctness concern:
 
 - `budget.max_parallel_runs` caps concurrency.
-- `budget.max_cost_usd` (and/or token cap) aborts the loop when projected spend
-  exceeds the ceiling.
-- `budget.max_total_runs` and `stop.max_iterations` are hard backstops
-  independent of score.
-- A **dry-run / estimate** mode prints the projected run count and rough cost
-  before any paid work begins.
+- `budget.max_cost_usd`, `budget.max_total_runs`, and `budget.max_total_tokens`
+  each stop launching new candidates once reached (in-flight work finishes —
+  checked at the candidate boundary).
+- `stop.max_iterations` is a hard backstop independent of score.
+- `--estimate` prints the projected run count and rough cost from the config
+  alone, executing nothing; `--dry-run` runs the whole loop with every LLM call
+  faked, spending no tokens.
 
 Sandboxes are throwaway and isolated; headless runs should be confined to their
 sandbox dir.
@@ -139,10 +142,12 @@ sandbox dir.
 ## Open questions / future work
 
 - **Hybrid/programmatic scoring** — deterministic checks (tests pass, files
-  exist) combined with the LLM judge. Interface is reserved; not built.
-- **API runner** — cheaper non-agentic experiments.
-- **Genetic-algorithm mode** — population, selection, crossover/mutation.
-- **Cross-run artifact types** — exact injection rules per artifact type need
-  to be pinned down as real runner implementations land.
-- **Concrete `evolve` CLI surface** — subcommands (`run`, `estimate`, `resume`,
-  `report`) to be finalized during scaffolding.
+  exist) combined with the LLM judge. The scorer seam (`judge.type` → registry)
+  is in place; only the `llm` scorer is implemented.
+- **API runner** — cheaper non-agentic experiments. The runner seam
+  (`run.type` → registry) is in place; only `claude_code_cli` is implemented.
+- **Genetic-algorithm mode** — the population/selection seam exists (elitist
+  population, survivors seed each round); crossover/mutation operators are not
+  built.
+- **Multi-file targets** — tuning several artifacts at once (`target` as a list).
+- **Parallelism within a candidate** — its samples still run sequentially.

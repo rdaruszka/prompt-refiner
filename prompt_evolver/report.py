@@ -79,7 +79,7 @@ class ConsoleReporter(Reporter):
               f"{generations_done} generation(s) done, ${total_cost:.4f} spent")
 
     def on_refine(self, *, gen, n_variants):
-        print(f"gen {gen}: refining champion -> {n_variants} variants")
+        print(f"gen {gen}: refining survivors -> {n_variants} variants")
 
     def on_candidate_start(self, *, candidate_id, sample_total):
         print(f"   [{candidate_id}] evaluating ({sample_total} samples)")
@@ -165,7 +165,7 @@ class LiveReporter(Reporter):
     def on_refine(self, *, gen, n_variants):
         with self._lock:
             self._gen = gen
-            self._phase = f"refining champion → {n_variants} variants"
+            self._phase = f"refining survivors → {n_variants} variants"
             self._phase_start = time.monotonic()
             self._messages.append(f"gen {gen}: {self._phase}")
 

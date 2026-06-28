@@ -34,6 +34,7 @@ class Verdict:
     score: float
     justification: str
     cost_usd: float = 0.0
+    tokens: int = 0
 
 
 def _parse_verdict(text: str) -> tuple[float, str]:
@@ -87,6 +88,7 @@ def judge_run(
             score=float(random.randint(int(scale[0]), int(scale[1]))),
             justification="[dry-run] placeholder verdict",
             cost_usd=dryrun.fake_cost(),
+            tokens=dryrun.fake_tokens(),
         )
 
     user = (
@@ -108,4 +110,22 @@ def judge_run(
         raise RuntimeError(f"judge run failed: {result.output}")
 
     score, justification = _parse_verdict(result.output)
-    return Verdict(score=score, justification=justification, cost_usd=result.cost_usd)
+    return Verdict(
+        score=score, justification=justification,
+        cost_usd=result.cost_usd, tokens=result.tokens,
+    )
+
+
+# Scorer seam: the loop resolves a scorer by the test's `judge.type` rather than
+# hardcoding the LLM judge, so a programmatic or hybrid scorer is additive —
+# register it here and reference it from a test config. All scorers return a
+# Verdict.
+SCORERS = {"llm": judge_run}
+
+
+def get_scorer(judge_type: str):
+    """Return the scorer callable for a test's `judge.type` (validated upstream)."""
+    try:
+        return SCORERS[judge_type]
+    except KeyError:
+        raise ValueError(f"no scorer registered for judge.type {judge_type!r}") from None

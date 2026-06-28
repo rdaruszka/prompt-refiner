@@ -107,7 +107,8 @@ config** (the search owns how tests combine).
   "budget": {
     "max_parallel_runs": 4,
     "max_cost_usd": 25.0,
-    "max_total_runs": 500
+    "max_total_runs": 500,
+    "max_total_tokens": 5000000
   }
 }
 ```
@@ -119,26 +120,36 @@ config** (the search owns how tests combine).
   (each test additionally has its own rubric).
 - `target` — the artifact being optimized. This is what makes the tool
   artifact-agnostic.
-  - `id` — stable identifier used in results.
+  - `id` — stable identifier used in results, and the filename stem when the
+    artifact is injected as a file (e.g. `slash_command` → `.claude/commands/<id>.md`).
   - `path` — seed file (relative to the run folder).
-  - `type` — how the runner injects it. Anticipated values: `system_prompt`,
-    `claude_md`, `user_prompt`, `skill`, `slash_command`, `subagent`, `file`.
-    (`target` may become a list if a project tunes several files at once.)
+  - `type` — how the runner injects it (all implemented): `system_prompt`
+    (passed as `--system-prompt`), `user_prompt` (replaces the test's task
+    prompt), `claude_md` (written as `CLAUDE.md`), `slash_command`
+    (`.claude/commands/<id>.md`), `subagent` (`.claude/agents/<id>.md`), `skill`
+    (`.claude/skills/<id>/SKILL.md`), `file` (written at `dest`).
+  - `dest` — for `type: file`, the sandbox-relative path to write to (defaults
+    to `<id>.md`). (`target` may become a list if a project tunes several files
+    at once — not yet supported.)
 - `models` — default models for each role; tests may override `subject`/`judge`.
   Default all `claude-opus-4-8`.
 - `refiner` — optimizer settings: `strategy`, `variants_per_round` (fan-out
-  width), `survivors_per_round` (how many carry forward).
-- `population.size` — number of candidates kept per generation. `1` is plain
-  hill-climbing; larger values are the stepping stone toward genetic-algorithm
-  mode. Selection is simple for now.
-- `fitness.aggregate` — how test scores combine into one number. Default
-  `weighted_mean` (per-test weights live in each test config). Swappable later
-  (e.g. gated-then-mean, or worst-case `min`).
+  width per round, split across the surviving parents), `survivors_per_round`
+  (how many population members seed refinement each round).
+- `population.size` — number of candidates carried between generations. `1` is
+  plain single-champion hill-climbing; larger values keep a population (elitist
+  top-N of old + new each round) and are the stepping stone toward
+  genetic-algorithm mode.
+- `fitness.aggregate` — how test scores combine into one number: `weighted_mean`
+  (default; per-test weights), `mean` (unweighted), or `min` (worst-case test —
+  a candidate is only as good as its weakest test).
 - `stop` — `target_fitness` (stop early once reached) and `max_iterations`
   (hard cap on generations).
-- `budget` — `max_parallel_runs` (concurrency cap — "how many run at once"),
-  `max_cost_usd` (abort if projected spend exceeds), `max_total_runs` (hard
-  backstop). These are the resource knobs the CLI most often overrides.
+- `budget` — `max_parallel_runs` (concurrency cap), `max_cost_usd`,
+  `max_total_runs`, and `max_total_tokens` (each a hard cap that stops launching
+  new candidates once reached). `est_cost_per_run_usd` (default 0.05) only
+  calibrates the `--estimate` preflight; it does not affect a real run. These
+  are the resource knobs the CLI most often overrides.
 
 ## Test `config.json` (`tests/<name>/config.json`)
 
@@ -185,9 +196,14 @@ config** (the search owns how tests combine).
 - `samples` — **how many times to run this test to judge it** (the per-test
   setting the experiment does *not* control):
   - `count` — number of stochastic samples (always > 1).
-  - `aggregate` — `mean_variance` or `pass_rate`.
-  - `pass_threshold` — score bar for `pass_rate`.
+  - `aggregate` — `mean_variance` (mean + stdev of sample scores) or `pass_rate`
+    (fraction of samples at/above `pass_threshold`, expressed as a 0-100
+    percentage so it stays comparable when tests combine into fitness).
+  - `pass_threshold` — score bar for `pass_rate` (required when aggregate is
+    `pass_rate`).
 - `judge` — LLM-as-judge for this test:
+  - `type` — scorer kind; `llm` for now (the seam is open for programmatic /
+    hybrid scorers).
   - `model` — optional override of the experiment's judge model.
   - `rubric` — path to a rubric file, or an inline rubric string.
   - `scale` — numeric score range `[min, max]`.
@@ -199,12 +215,17 @@ editing `config.json` — useful for quick cheap dry runs vs. full runs. Anythin
 under `stop`, `budget`, `population`, and `refiner` is overridable, e.g.:
 
 ```
-evolve run ./my-experiment \
+evolve ./my-experiment \
   --max-iterations 3 \
   --max-parallel-runs 2 \
   --population-size 1 \
   --max-cost-usd 5
 ```
+
+Overridable flags: `--max-iterations`, `--target-fitness`, `--max-parallel-runs`,
+`--max-cost-usd`, `--max-total-runs`, `--max-total-tokens`, `--population-size`,
+`--variants-per-round`, `--survivors-per-round`. Use `--estimate` to preview the
+projected run count and rough cost without executing anything.
 
 Precedence: **CLI flag > experiment config > built-in default.** Test-level
 evaluation settings (sampling, rubric, task) are intrinsic to the test and are

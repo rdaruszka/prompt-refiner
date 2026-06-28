@@ -30,3 +30,8 @@ def sleep() -> None:
 def fake_cost() -> float:
     """A small nonzero cost so cost/budget displays still move in dry runs."""
     return round(random.uniform(0.001, 0.02), 6)
+
+
+def fake_tokens() -> int:
+    """A plausible nonzero token count so the token budget moves in dry runs."""
+    return random.randint(500, 5000)

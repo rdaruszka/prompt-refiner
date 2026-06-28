@@ -13,9 +13,14 @@ artifact-agnostic so it can optimize arbitrary instruction text.
 > the seed, then refines → evaluates → selects across generations until the
 > target fitness, `stop.max_iterations`, or budget is hit, checkpointing to
 > `results/state.json` for resume. Candidate evaluations run concurrently up to
-> `budget.max_parallel_runs`. Greedy single-champion hill-climbing;
-> population/GA selection is still to come. Keep this file and the `docs/` set in
-> sync with reality as you build.
+> `budget.max_parallel_runs`. Selection is **elitist population** hill-climbing:
+> `population.size` candidates carry between generations and
+> `refiner.survivors_per_round` of them seed each round (size 1 = plain
+> single-champion). Sample aggregation supports `mean_variance` and `pass_rate`;
+> fitness aggregation supports `weighted_mean`/`mean`/`min`. Budget caps cost,
+> runs, **and tokens**; `--estimate` prices a run without executing it. Full
+> genetic-algorithm mode (crossover/mutation) is still to come. Keep this file
+> and the `docs/` set in sync with reality as you build.
 
 ## The core loop
 
@@ -126,15 +131,16 @@ Built so far (single modules, not yet subpackages):
 
 ```
 prompt_evolver/          # the Python package (engine)
-  cli.py                 # `evolve` entrypoint
-  config.py              # run-folder config loading/validation
-  runner.py              # executes a sample (headless Claude Code CLI) + sandbox
-  judge.py               # LLM-as-judge scoring (transcript + folder state)
-  sampling.py            # aggregation: samples->test score, tests->fitness
+  cli.py                 # `evolve` entrypoint + orchestration overrides + --estimate
+  config.py              # run-folder config loading + fail-loud validation
+  runner.py              # executes a sample (headless Claude Code CLI) + sandbox + artifact injection + runner seam
+  judge.py               # LLM-as-judge scoring (transcript + folder state) + scorer seam
+  sampling.py            # aggregation: samples->test score (mean_variance|pass_rate), tests->fitness (weighted_mean|mean|min)
   evaluate.py            # candidate analysis: all tests x N samples -> fitness
   refiner.py             # one optimizer call -> N distinct variant artifacts
-  loop.py                # optimization loop: refine/evaluate/select + stop/budget
+  loop.py                # optimization loop: refine/evaluate/select (elitist population) + stop/budget
   report.py              # progress reporting: live Rich UI + plain-console fallback
+  estimate.py            # cost/run-count preflight (--estimate): price a run without executing
   dryrun.py              # process-wide fake-LLM toggle for token-free UI testing
   state.py               # results persistence (candidate-centric) + resume
 docs/                    # design docs (this folder)
@@ -150,10 +156,20 @@ evaluate → store) — so going over stops launching new candidates but lets
 in-flight ones finish. Rate-limit throttling is detected and surfaced as an
 alert, not treated as fatal.
 
-Planned / not yet built: population / multi-survivor selection (currently greedy
-single-champion), parallelism *within* a candidate (its samples still run
-sequentially), and a cost-*estimate* / preflight mode (distinct from `--dry-run`,
-which fakes execution — an estimator would price a run without executing it).
+Selection: elitist population hill-climbing. `population.size` candidates carry
+between generations; `refiner.survivors_per_round` of them seed each round, with
+`variants_per_round` split across them; the next population is the top
+`population.size` of (old population + new variants), so the best-so-far never
+regresses. `population.size: 1` reduces to single-champion.
+
+Seams: runner (`run.type`), scorer (`judge.type`), and both aggregators dispatch
+by name so an API runner, a programmatic/hybrid scorer, or a new aggregator is
+additive — register it and reference it from config; no loop changes.
+
+Planned / not yet built: full genetic-algorithm mode (crossover/mutation — the
+population/selection seam is in place, the genetic operators are not),
+parallelism *within* a candidate (its samples still run sequentially), and the
+non-LLM scorer/runner implementations the seams are ready for.
 
 ## Conventions
 
@@ -182,6 +198,7 @@ pip install -e .                 # editable install; `.[dev]` adds pytest
 
 evolve ./my-experiment           # run the full optimization loop
 evolve ./my-experiment --max-iterations 0   # just evaluate the seed (no refine)
+evolve ./my-experiment --estimate           # price the run; execute nothing
 evolve ./my-experiment --fresh   # ignore results/state.json; start over
 ```
 
@@ -189,6 +206,14 @@ Flags (orchestration overrides follow CLI > config > default):
 
 - `--max-iterations N` — override `stop.max_iterations` (the "don't loop more
   than X times" cap). `0` evaluates the seed only.
+- `--target-fitness`, `--max-parallel-runs`, `--max-cost-usd`, `--max-total-runs`,
+  `--max-total-tokens`, `--population-size`, `--variants-per-round`,
+  `--survivors-per-round` — override the matching `stop`/`budget`/`population`/
+  `refiner` config field for this launch.
+- `--estimate` — preflight: print projected candidates, sample runs, LLM
+  invocations, and rough cost from the config, then exit **without running
+  anything**. Distinct from `--dry-run` (which fakes execution); `--estimate`
+  executes nothing at all. Calibrate cost via `budget.est_cost_per_run_usd`.
 - `--dry-run` — fake every LLM call (a 1-5s sleep + placeholder result) so the
   whole loop and live UI run without spending tokens. For testing/UI work.
 - `--plain` — plain line-by-line logging instead of the live Rich UI (also the
@@ -205,4 +230,4 @@ rate-limit alerts) that updates in place.
 
 The loop stops on the first of: `stop.target_fitness` reached,
 `stop.max_iterations` generations, or a `budget` cap (`max_cost_usd` /
-`max_total_runs`). Not yet implemented: a `dry-run`/estimate mode.
+`max_total_runs` / `max_total_tokens`).

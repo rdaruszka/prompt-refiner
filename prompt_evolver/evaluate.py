@@ -16,9 +16,9 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from prompt_evolver.config import Experiment, Test
-from prompt_evolver.judge import judge_run
-from prompt_evolver.runner import run_subject, sandbox, snapshot_changes
-from prompt_evolver.sampling import aggregate_mean_variance, weighted_mean
+from prompt_evolver.judge import get_scorer
+from prompt_evolver.runner import get_runner, inject_artifact, sandbox, snapshot_changes
+from prompt_evolver.sampling import aggregate_samples, combine_fitness
 
 _OUTPUT_PREVIEW_CHARS = 280
 
@@ -34,6 +34,7 @@ class SampleResult:
     num_turns: int
     subject_cost_usd: float
     judge_cost_usd: float
+    tokens: int = 0
     is_error: bool = False
     rate_limited: bool = False
 
@@ -48,6 +49,7 @@ class TestResult:
     scores: list[float]
     samples: list[SampleResult] = field(default_factory=list)
     cost_usd: float = 0.0
+    tokens: int = 0
 
 
 @dataclass
@@ -56,6 +58,7 @@ class CandidateResult:
     fitness_aggregate: str
     tests: list[TestResult]
     total_cost_usd: float
+    total_tokens: int = 0
 
 
 # Called after each sample completes, for live progress printing.
@@ -72,21 +75,25 @@ def _run_one_sample(
     subject_model = test.subject_model or experiment.subject_model
     judge_model = test.judge_model or experiment.judge_model
     seed_dir = test.folder / test.seed
+    run_subject = get_runner(test.run_type)
+    score_run = get_scorer(test.judge_type)
 
     with sandbox(experiment.folder, seed_dir, keep=keep) as box:
-        # Inject the candidate artifact per its type: a CLAUDE.md is written into
-        # the sandbox so Claude Code loads it natively (keeping the real agent
-        # system prompt); everything else is passed as the system prompt.
-        ignore: frozenset[str] = frozenset()
-        if experiment.target_type == "claude_md":
-            (box / "CLAUDE.md").write_text(artifact_text)
-            ignore = frozenset({"CLAUDE.md"})
-            system_prompt = None
-        else:
-            system_prompt = artifact_text
+        # Inject the candidate artifact per its type. File-based artifacts
+        # (CLAUDE.md, slash command, subagent, skill, file) are written into the
+        # sandbox so Claude Code loads them natively with its real system prompt;
+        # a system_prompt artifact replaces the agent prompt; a user_prompt
+        # artifact replaces the test's task prompt.
+        system_prompt, task_override, ignore = inject_artifact(
+            box,
+            experiment.target_type,
+            experiment.target_id,
+            experiment.target_dest,
+            artifact_text,
+        )
 
         run = run_subject(
-            task_prompt=test.task_prompt,
+            task_prompt=task_override if task_override is not None else test.task_prompt,
             system_prompt=system_prompt,
             model=subject_model,
             cwd=box,
@@ -106,12 +113,13 @@ def _run_one_sample(
                 num_turns=run.num_turns,
                 subject_cost_usd=run.cost_usd,
                 judge_cost_usd=0.0,
+                tokens=run.tokens,
                 is_error=True,
                 rate_limited=run.rate_limited,
             )
 
         folder_state = snapshot_changes(box, seed_dir, ignore=ignore)
-        verdict = judge_run(
+        verdict = score_run(
             task_prompt=test.task_prompt,
             rubric_text=test.rubric_text,
             scale=test.scale,
@@ -132,6 +140,7 @@ def _run_one_sample(
         num_turns=run.num_turns,
         subject_cost_usd=run.cost_usd,
         judge_cost_usd=verdict.cost_usd,
+        tokens=run.tokens + verdict.tokens,
         rate_limited=run.rate_limited,
     )
 
@@ -154,29 +163,34 @@ def evaluate_candidate(
             if progress is not None:
                 progress(test, sample)
 
-        agg = aggregate_mean_variance([s.score for s in samples])
+        agg = aggregate_samples(
+            [s.score for s in samples], test.sample_aggregate, test.pass_threshold
+        )
         test_results.append(
             TestResult(
                 name=test.name,
                 weight=test.weight,
                 aggregate=test.sample_aggregate,
-                score=agg.mean,
+                score=agg.score,
                 stdev=agg.stdev,
                 scores=agg.scores,
                 samples=samples,
                 cost_usd=sum(s.subject_cost_usd + s.judge_cost_usd for s in samples),
+                tokens=sum(s.tokens for s in samples),
             )
         )
 
-    fitness = weighted_mean(
+    fitness = combine_fitness(
         [t.score for t in test_results],
         [t.weight for t in test_results],
+        experiment.fitness_aggregate,
     )
     return CandidateResult(
         fitness=fitness,
         fitness_aggregate=experiment.fitness_aggregate,
         tests=test_results,
         total_cost_usd=sum(t.cost_usd for t in test_results),
+        total_tokens=sum(t.tokens for t in test_results),
     )
 
 
@@ -201,6 +215,7 @@ def _sample_record(sample: SampleResult, transcript_ref: str | None) -> dict:
         "num_turns": sample.num_turns,
         "subject_cost_usd": sample.subject_cost_usd,
         "judge_cost_usd": sample.judge_cost_usd,
+        "tokens": sample.tokens,
         "is_error": sample.is_error,
     }
     if transcript_ref is not None:
@@ -231,6 +246,7 @@ def candidate_record(
             "stdev": test.stdev,
             "scores": test.scores,
             "cost_usd": test.cost_usd,
+            "tokens": test.tokens,
             "samples": samples,
         })
 
@@ -242,6 +258,7 @@ def candidate_record(
         "fitness": result.fitness,
         "fitness_aggregate": result.fitness_aggregate,
         "total_cost_usd": result.total_cost_usd,
+        "total_tokens": result.total_tokens,
         "tests": tests,
     }
     if extra:

@@ -51,4 +51,5 @@ evolve            # prints "Hello World" — environment smoke test
   genetic-algorithm mode.
 - **JSON** config in a portable, self-contained run folder.
 - Subject / judge / optimizer models all configurable; default **Opus**.
-- First-class budget controls (parallelism cap, cost cap, hard limits, dry-run).
+- First-class budget controls (parallelism cap, cost/run/token caps, hard
+  limits, a `--dry-run` fake-execution mode, and an `--estimate` preflight).

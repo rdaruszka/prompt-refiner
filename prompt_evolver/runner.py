@@ -50,8 +50,20 @@ class RunResult:
     is_error: bool
     transcript: str = ""
     num_turns: int = 0
+    tokens: int = 0
     rate_limited: bool = False
     events: list[dict] = field(default_factory=list)
+
+
+def _usage_tokens(result_ev: dict) -> int:
+    """Total tokens from a result event's usage block (input+output+cache)."""
+    usage = result_ev.get("usage", {})
+    return int(
+        usage.get("input_tokens", 0)
+        + usage.get("output_tokens", 0)
+        + usage.get("cache_creation_input_tokens", 0)
+        + usage.get("cache_read_input_tokens", 0)
+    )
 
 
 def _detect_rate_limit(events: list[dict]) -> bool:
@@ -115,6 +127,7 @@ def run_subject(
             is_error=False,
             transcript="[dry-run] placeholder transcript",
             num_turns=1,
+            tokens=dryrun.fake_tokens(),
         )
 
     workdir = Path(cwd) if cwd is not None else Path.cwd()
@@ -167,9 +180,68 @@ def run_subject(
         is_error=bool(result_ev.get("is_error", False)),
         transcript=_build_transcript(events),
         num_turns=int(result_ev.get("num_turns", 0)),
+        tokens=_usage_tokens(result_ev),
         rate_limited=_detect_rate_limit(events),
         events=events,
     )
+
+
+# Runner seam: the loop resolves a runner by the test's `run.type` rather than
+# hardcoding the CLI, so an API runner (or any other) is additive — register it
+# here and reference it from a test config. All runners return a RunResult.
+RUNNERS = {"claude_code_cli": run_subject}
+
+
+def get_runner(run_type: str):
+    """Return the runner callable for a test's `run.type` (validated upstream)."""
+    try:
+        return RUNNERS[run_type]
+    except KeyError:
+        raise ValueError(f"no runner registered for run.type {run_type!r}") from None
+
+
+def inject_artifact(
+    box: Path,
+    target_type: str,
+    target_id: str,
+    target_dest: str | None,
+    artifact_text: str,
+) -> tuple[str | None, str | None, frozenset[str]]:
+    """Place the candidate artifact into the sandbox according to its `type`.
+
+    Returns ``(system_prompt, task_prompt_override, ignore)``:
+    - ``system_prompt`` — passed via ``--system-prompt`` (replaces the agent's),
+      or ``None`` to keep Claude Code's real system prompt so the artifact is
+      exercised natively (a CLAUDE.md, a slash command, etc.).
+    - ``task_prompt_override`` — replaces the test's task prompt; only set for
+      ``user_prompt``, where the artifact *is* the prompt under test.
+    - ``ignore`` — relative paths the runner itself wrote, excluded from the
+      judged folder snapshot so the injected artifact isn't scored as output.
+    """
+    box = Path(box)
+
+    if target_type == "system_prompt":
+        return artifact_text, None, frozenset()
+    if target_type == "user_prompt":
+        return None, artifact_text, frozenset()
+
+    if target_type == "claude_md":
+        rel = "CLAUDE.md"
+    elif target_type == "slash_command":
+        rel = f".claude/commands/{target_id}.md"
+    elif target_type == "subagent":
+        rel = f".claude/agents/{target_id}.md"
+    elif target_type == "skill":
+        rel = f".claude/skills/{target_id}/SKILL.md"
+    elif target_type == "file":
+        rel = target_dest or f"{target_id}.md"
+    else:  # validated upstream; defensive fallback
+        return artifact_text, None, frozenset()
+
+    dest = box / rel
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(artifact_text)
+    return None, None, frozenset({rel})
 
 
 @contextmanager

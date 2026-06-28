@@ -51,6 +51,7 @@ class RefineResult:
     variants: list[str]
     cost_usd: float
     raw: str
+    tokens: int = 0
 
 
 def refine(
@@ -70,6 +71,7 @@ def refine(
             variants=[f"[dry-run] placeholder variant {i} of the artifact" for i in range(1, n + 1)],
             cost_usd=dryrun.fake_cost(),
             raw="[dry-run]",
+            tokens=dryrun.fake_tokens(),
         )
 
     workspace = Path(run_folder) / "runs" / f"refine-{uuid.uuid4().hex}"
@@ -100,6 +102,9 @@ def refine(
         if not variants:
             raise ValueError("refiner left no variant files to read back")
 
-        return RefineResult(variants=variants, cost_usd=result.cost_usd, raw=result.output)
+        return RefineResult(
+            variants=variants, cost_usd=result.cost_usd,
+            raw=result.output, tokens=result.tokens,
+        )
     finally:
         shutil.rmtree(workspace, ignore_errors=True)
