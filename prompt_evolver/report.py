@@ -114,7 +114,7 @@ class ConsoleReporter(Reporter):
 
 
 class LiveReporter(Reporter):
-    """Rich live panel that updates in place."""
+    """Rich live panel that fills the terminal and updates in place."""
 
     def __init__(self):
         self._lock = threading.Lock()
@@ -222,7 +222,12 @@ class LiveReporter(Reporter):
             self._total_runs = result.total_runs
 
     # --- rendering --------------------------------------------------------
-    def __rich__(self):
+    def __rich_console__(self, console, options):
+        # Fill the whole terminal: pin the panel to the available height so it
+        # occupies the full screen instead of growing to fit its content.
+        # Content stays top-anchored; any overflow is cropped to one screen
+        # (no scroll jitter under Live).
+        height = options.height or console.size.height
         with self._lock:
             now = time.monotonic()
             spin = _SPINNER[int(now * 10) % len(_SPINNER)]
@@ -279,7 +284,9 @@ class LiveReporter(Reporter):
             for msg in self._messages:
                 parts.append(Text(msg, style="dim italic"))
 
-            return Panel(Group(*parts), title=self._header, box=ROUNDED, padding=(1, 2))
+            panel = Panel(Group(*parts), title=self._header, box=ROUNDED,
+                          padding=(1, 2), height=height)
+        yield panel
 
 
 def make_reporter(plain: bool) -> Reporter:
