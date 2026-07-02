@@ -65,13 +65,18 @@ class CandidateResult:
 ProgressFn = Callable[[Test, SampleResult], None]
 
 
-def _run_one_sample(
+def run_sample(
     experiment: Experiment,
     test: Test,
     artifact_text: str,
     index: int,
     keep: bool,
 ) -> SampleResult:
+    """Run ONE sample of one test: sandbox -> subject -> judge -> score.
+
+    This is the atomic unit of paid work and the thing the loop schedules
+    concurrently across a whole generation's candidates.
+    """
     subject_model = test.subject_model or experiment.subject_model
     judge_model = test.judge_model or experiment.judge_model
     seed_dir = test.folder / test.seed
@@ -166,24 +171,21 @@ def _run_one_sample(
     )
 
 
-def evaluate_candidate(
+def aggregate_candidate(
     experiment: Experiment,
     tests: list[Test],
-    artifact_text: str,
-    keep: bool = False,
-    progress: ProgressFn | None = None,
+    samples_by_test: dict[str, list[SampleResult]],
 ) -> CandidateResult:
-    """Run every test N times, aggregate to test scores, then to fitness."""
+    """Combine a candidate's completed samples into test scores, then fitness.
+
+    `samples_by_test` maps each test's name to its finished `SampleResult`s (in
+    any order — samples may complete out of order under the shared pool). This is
+    pure aggregation with no LLM calls, so the loop can call it once a candidate's
+    last sample lands, independent of how the samples were scheduled.
+    """
     test_results: list[TestResult] = []
-
     for test in tests:
-        samples: list[SampleResult] = []
-        for i in range(1, test.sample_count + 1):
-            sample = _run_one_sample(experiment, test, artifact_text, i, keep)
-            samples.append(sample)
-            if progress is not None:
-                progress(test, sample)
-
+        samples = sorted(samples_by_test[test.name], key=lambda s: s.index)
         agg = aggregate_samples(
             [s.score for s in samples], test.sample_aggregate, test.pass_threshold
         )
@@ -213,6 +215,32 @@ def evaluate_candidate(
         total_cost_usd=sum(t.cost_usd for t in test_results),
         total_tokens=sum(t.tokens for t in test_results),
     )
+
+
+def evaluate_candidate(
+    experiment: Experiment,
+    tests: list[Test],
+    artifact_text: str,
+    keep: bool = False,
+    progress: ProgressFn | None = None,
+) -> CandidateResult:
+    """Run every test N times sequentially, then aggregate to fitness.
+
+    A convenience wrapper for evaluating a single candidate in isolation; the
+    loop schedules samples across candidates itself for concurrency (see
+    `run_sample` + `aggregate_candidate`).
+    """
+    samples_by_test: dict[str, list[SampleResult]] = {}
+    for test in tests:
+        samples: list[SampleResult] = []
+        for i in range(1, test.sample_count + 1):
+            sample = run_sample(experiment, test, artifact_text, i, keep)
+            samples.append(sample)
+            if progress is not None:
+                progress(test, sample)
+        samples_by_test[test.name] = samples
+
+    return aggregate_candidate(experiment, tests, samples_by_test)
 
 
 def collect_transcripts(result: CandidateResult) -> dict[str, str]:

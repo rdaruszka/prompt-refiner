@@ -84,7 +84,9 @@ Claude Code CLI**.
 - The candidate artifact is injected according to its declared `type` (e.g. a
   system prompt is passed as the system prompt; a `CLAUDE.md` is written into
   the sandbox root; a slash command file is placed in `.claude/commands/`).
-- Runs are subprocesses, so concurrency is bounded by `budget.max_parallel_runs`.
+- Runs are subprocesses. A whole generation's samples (every candidate × test ×
+  sample) share one thread pool bounded by `budget.max_parallel_runs`, so
+  same-test samples and separate candidates all overlap under one cap.
 - Why CLI over raw API: the deployment target is Claude Code's agentic tool
   loop. Optimizing against a bare Messages API call would optimize the wrong
   thing. The interface stays open so an API runner can be added later for
@@ -129,8 +131,9 @@ first appears). Cost is treated as a correctness concern:
 
 - `budget.max_parallel_runs` caps concurrency.
 - `budget.max_cost_usd`, `budget.max_total_runs`, and `budget.max_total_tokens`
-  each stop launching new candidates once reached (in-flight work finishes —
-  checked at the candidate boundary).
+  each stop launching new candidates once reached (checked as each sample
+  finishes; already-started candidates run to completion so no record is
+  partial).
 - `stop.max_iterations` is a hard backstop independent of score.
 - `--dry-run` runs the whole loop with every LLM call faked, spending no tokens.
 
@@ -148,4 +151,3 @@ sandbox dir.
   population, survivors seed each round); crossover/mutation operators are not
   built.
 - **Multi-file targets** — tuning several artifacts at once (`target` as a list).
-- **Parallelism within a candidate** — its samples still run sequentially.

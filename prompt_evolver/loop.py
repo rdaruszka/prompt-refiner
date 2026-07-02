@@ -32,9 +32,11 @@ from dataclasses import dataclass
 from prompt_evolver.config import Experiment, Test
 from prompt_evolver.evaluate import (
     CandidateResult,
+    SampleResult,
+    aggregate_candidate,
     candidate_record,
     collect_transcripts,
-    evaluate_candidate,
+    run_sample,
 )
 from prompt_evolver.refiner import refine
 from prompt_evolver.report import Reporter
@@ -49,6 +51,17 @@ class Member:
     text: str
     fitness: float
     feedback: str
+
+
+@dataclass
+class CandidateSpec:
+    """One candidate to evaluate this generation, before its samples run."""
+
+    id: str
+    text: str
+    parent_id: str | None
+    variant_index: int | None
+    generation: int
 
 
 @dataclass
@@ -110,37 +123,24 @@ def _feedback_text(result: CandidateResult) -> str:
     return "\n".join(lines).rstrip()
 
 
-def _evaluate_and_store(
+def _store_candidate(
     experiment: Experiment,
-    tests: list[Test],
-    artifact_text: str,
-    candidate_id: str,
-    keep: bool,
+    spec: CandidateSpec,
+    result: CandidateResult,
     save_transcripts: bool,
-    extra: dict,
-    reporter: Reporter,
-) -> CandidateResult:
+) -> None:
+    """Persist one finished candidate's lean record (+ opt-in transcripts)."""
     artifact_filename = f"artifact{experiment.artifact_path.suffix}"
-    sample_total = sum(t.sample_count for t in tests)
-    reporter.on_candidate_start(candidate_id=candidate_id, sample_total=sample_total)
-
-    def progress(test, sample) -> None:
-        reporter.on_sample_done(
-            candidate_id=candidate_id, test_name=test.name,
-            sample_index=sample.index, sample_count=test.sample_count,
-            score=sample.score, is_error=sample.is_error, rate_limited=sample.rate_limited,
-        )
-
-    result = evaluate_candidate(experiment, tests, artifact_text, keep=keep, progress=progress)
+    extra: dict = {"generation": spec.generation, "parent_id": spec.parent_id}
+    if spec.variant_index is not None:
+        extra["variant_index"] = spec.variant_index
     transcripts = collect_transcripts(result) if save_transcripts else None
     record = candidate_record(
-        experiment, candidate_id, artifact_filename, result,
+        experiment, spec.id, artifact_filename, result,
         with_transcripts=save_transcripts, extra=extra,
     )
-    store_candidate(experiment.folder, candidate_id, artifact_text, artifact_filename, record, transcripts)
-    reporter.on_candidate_done(
-        candidate_id=candidate_id, fitness=result.fitness, cost_usd=result.total_cost_usd)
-    return result
+    store_candidate(
+        experiment.folder, spec.id, spec.text, artifact_filename, record, transcripts)
 
 
 def _state_dict(
@@ -175,70 +175,107 @@ def _state_dict(
     }
 
 
-def _evaluate_generation(
+def _run_generation(
     experiment: Experiment,
     tests: list[Test],
-    specs: list[tuple[str, str]],
-    gen: int,
+    specs: list[CandidateSpec],
     keep: bool,
     save_transcripts: bool,
     reporter: Reporter,
-    samples_per_candidate: int,
     totals: dict,
-) -> list[Member]:
-    """Evaluate this generation's variants concurrently, up to max_parallel_runs.
+) -> list[tuple[CandidateSpec, CandidateResult]]:
+    """Evaluate a generation's candidates through ONE shared sample pool.
 
-    `specs` is a list of (parent_id, variant_text). Budget is checked as each
-    candidate finishes (a natural boundary): once over budget we finish in-flight
-    work but launch no more. `totals` (cost/runs/tokens) is mutated in this thread
-    only, so accounting stays lock-free.
+    Every candidate x test x sample is a work item; up to `max_parallel_runs`
+    run at once — so a test's N samples run concurrently *and* candidates
+    overlap, all under the single cap. Candidates stay atomic: a candidate is
+    aggregated + stored only when its last sample lands.
+
+    Budget is checked as each sample completes (its true cost/tokens are then
+    known). Once over budget we finish every *already-started* candidate but
+    start no new one — so the record for any evaluated candidate is always
+    complete. Work items are in candidate order, so a not-yet-started candidate
+    only appears after all started ones are fully submitted; skipping it stops
+    the round cleanly. `totals` is mutated only on this thread (lock-free).
     """
     cap = max(1, experiment.max_parallel_runs)
-    members: list[Member] = []
-    pending = iter(enumerate(specs, start=1))
+    samples_per_candidate = sum(t.sample_count for t in tests)
+
+    # Flat work list in candidate order: (candidate_index, test, sample_index).
+    work = [
+        (si, test, i)
+        for si in range(len(specs))
+        for test in tests
+        for i in range(1, test.sample_count + 1)
+    ]
+    work_iter = iter(work)
+
+    collected: dict[int, dict[str, list[SampleResult]]] = {
+        si: {t.name: [] for t in tests} for si in range(len(specs))
+    }
+    remaining = {si: samples_per_candidate for si in range(len(specs))}
+    started: set[int] = set()
+    results: list[tuple[CandidateSpec, CandidateResult]] = []
     budget_stop = False
 
     with ThreadPoolExecutor(max_workers=cap) as pool:
-        inflight: dict = {}
+        inflight: dict = {}   # future -> (candidate_index, test, sample_index)
 
         def submit_next() -> bool:
-            for vi, (parent_id, vtext) in pending:
-                cid = f"gen{gen:02d}-v{vi}-{new_id()}"
-                fut = pool.submit(
-                    _evaluate_and_store, experiment, tests, vtext, cid, keep,
-                    save_transcripts,
-                    {"generation": gen, "parent_id": parent_id, "variant_index": vi},
-                    reporter,
-                )
-                inflight[fut] = (cid, vtext)
+            for si, test, i in work_iter:
+                if si not in started:
+                    # Starting a new candidate is the budget-gated action; its
+                    # in-flight peers still finish. All later work is other
+                    # not-started candidates, so bailing here stops the round.
+                    if budget_stop:
+                        return False
+                    started.add(si)
+                    reporter.on_candidate_start(
+                        candidate_id=specs[si].id, sample_total=samples_per_candidate)
+                fut = pool.submit(run_sample, experiment, test, specs[si].text, i, keep)
+                inflight[fut] = (si, test, i)
                 return True
             return False
 
-        for _ in range(cap):
-            if not submit_next():
-                break
+        while len(inflight) < cap and submit_next():
+            pass
 
         while inflight:
             done, _ = wait(inflight, return_when=FIRST_COMPLETED)
             for fut in done:
-                cid, vtext = inflight.pop(fut)
-                vresult = fut.result()
-                totals["cost"] += vresult.total_cost_usd
-                totals["tokens"] += vresult.total_tokens
-                totals["runs"] += samples_per_candidate
-                members.append(Member(cid, vtext, vresult.fitness, _feedback_text(vresult)))
+                si, test, i = inflight.pop(fut)
+                sample = fut.result()
+                totals["cost"] += sample.subject_cost_usd + sample.judge_cost_usd
+                totals["tokens"] += sample.tokens
+                totals["runs"] += 1
+                collected[si][test.name].append(sample)
+                remaining[si] -= 1
+                spec = specs[si]
+                reporter.on_sample_done(
+                    candidate_id=spec.id, test_name=test.name,
+                    sample_index=i, sample_count=test.sample_count,
+                    score=sample.score, is_error=sample.is_error,
+                    rate_limited=sample.rate_limited,
+                )
+                if remaining[si] == 0:
+                    cresult = aggregate_candidate(experiment, tests, collected[si])
+                    _store_candidate(experiment, spec, cresult, save_transcripts)
+                    reporter.on_candidate_done(
+                        candidate_id=spec.id, fitness=cresult.fitness,
+                        cost_usd=cresult.total_cost_usd)
+                    results.append((spec, cresult))
 
             if not budget_stop and _over_budget(
                     experiment, totals["cost"], totals["runs"],
                     totals["tokens"], samples_per_candidate):
                 budget_stop = True
-                reporter.on_message("budget reached — finishing in-flight variants, "
+                reporter.on_message("budget reached — finishing in-flight candidates, "
                                     "launching no more this generation")
-            if not budget_stop:
-                while len(inflight) < cap and submit_next():
-                    pass
 
-    return members
+            while len(inflight) < cap and submit_next():
+                pass
+
+    return results
 
 
 def run_loop(
@@ -295,16 +332,17 @@ def run_loop(
             best_id=best_id, best_fitness=best_fitness,
             generations_done=generations_done, total_cost=totals["cost"])
     else:
-        # Generation 0: the seed candidate.
+        # Generation 0: the seed candidate (its samples run concurrently too).
         seed_id = f"gen00-{new_id()}"
         reporter.on_generation_start(gen=0, n_candidates=1)
-        result = _evaluate_and_store(
-            experiment, tests, experiment.artifact_text, seed_id, keep, save_transcripts,
-            extra={"generation": 0, "parent_id": None}, reporter=reporter,
-        )
-        totals["cost"] += result.total_cost_usd
-        totals["tokens"] += result.total_tokens
-        totals["runs"] += samples_per_candidate
+        seed_spec = CandidateSpec(
+            id=seed_id, text=experiment.artifact_text,
+            parent_id=None, variant_index=None, generation=0)
+        seed_results = _run_generation(
+            experiment, tests, [seed_spec], keep, save_transcripts, reporter, totals)
+        if not seed_results:
+            raise RuntimeError("seed evaluation produced no result")
+        result = seed_results[0][1]
         best_id = seed_id
         best_fitness = result.fitness
         best_feedback = _feedback_text(result)
@@ -339,7 +377,7 @@ def run_loop(
         shares = [s for s in _split(experiment.variants_per_round, len(parents)) if s > 0]
         reporter.on_refine(gen=gen, n_variants=sum(shares))
 
-        specs: list[tuple[str, str]] = []   # (parent_id, variant_text)
+        specs: list[CandidateSpec] = []
         gen_cost = 0.0
         for parent, share in zip(parents, shares):
             try:
@@ -359,7 +397,11 @@ def run_loop(
             totals["cost"] += ref.cost_usd
             totals["tokens"] += ref.tokens
             gen_cost += ref.cost_usd
-            specs.extend((parent.id, vtext) for vtext in ref.variants)
+            for vtext in ref.variants:
+                vi = len(specs) + 1
+                specs.append(CandidateSpec(
+                    id=f"gen{gen:02d}-v{vi}-{new_id()}", text=vtext,
+                    parent_id=parent.id, variant_index=vi, generation=gen))
 
         if not specs:
             # Every refine call failed: stop cleanly with the best-so-far intact.
@@ -369,9 +411,12 @@ def run_loop(
 
         reporter.on_generation_start(gen=gen, n_candidates=len(specs))
         cost_before = totals["cost"] - gen_cost
-        new_members = _evaluate_generation(
-            experiment, tests, specs, gen, keep, save_transcripts,
-            reporter, samples_per_candidate, totals)
+        gen_results = _run_generation(
+            experiment, tests, specs, keep, save_transcripts, reporter, totals)
+        new_members = [
+            Member(spec.id, spec.text, r.fitness, _feedback_text(r))
+            for spec, r in gen_results
+        ]
         gen_cost = totals["cost"] - cost_before
 
         # Elitist selection: keep the best `population_size` of old + new.

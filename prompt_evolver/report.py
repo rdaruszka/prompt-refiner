@@ -9,9 +9,9 @@ present them. Two implementations:
 - `ConsoleReporter` — plain line-by-line logging. Used when output isn't a TTY
   (pipes, CI) or when `--plain` is passed.
 
-Event methods are called from worker threads (parallel candidates), so the live
-reporter guards its state with a lock; Rich's own refresh thread renders from
-that state.
+Event methods are all called from the loop thread that drives the shared sample
+pool, but Rich's own refresh thread renders concurrently, so the live reporter
+still guards its state with a lock.
 """
 
 import contextlib

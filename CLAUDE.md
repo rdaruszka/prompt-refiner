@@ -12,8 +12,10 @@ artifact-agnostic so it can optimize arbitrary instruction text.
 > **Status:** The core loop works end to end — `evolve <run-folder>` evaluates
 > the seed, then refines → evaluates → selects across generations until the
 > target fitness, `stop.max_iterations`, or budget is hit, checkpointing to
-> `results/state.json` for resume. Candidate evaluations run concurrently up to
-> `budget.max_parallel_runs`. Selection is **elitist population** hill-climbing:
+> `results/state.json` for resume. A whole generation's samples (every
+> candidate × test × sample) run through one shared pool capped at
+> `budget.max_parallel_runs`, so a test's N samples and separate candidates all
+> overlap. Selection is **elitist population** hill-climbing:
 > `population.size` candidates carry between generations and
 > `refiner.survivors_per_round` of them seed each round (size 1 = plain
 > single-champion). Sample aggregation supports `mean_variance` and `pass_rate`;
@@ -148,12 +150,17 @@ examples/                # example run folders
 
 The only runtime dependency is `rich` (the live UI).
 
-Parallelism: candidate evaluations within a generation run concurrently in a
-thread pool sized by `budget.max_parallel_runs` (default 1). The budget is
-checked as each candidate finishes — a natural completion point (gather →
-evaluate → store) — so going over stops launching new candidates but lets
-in-flight ones finish. Rate-limit throttling is detected and surfaced as an
-alert, not treated as fatal.
+Parallelism: a whole generation is evaluated through **one shared sample pool**.
+Every candidate × test × sample is a work item scheduled on a thread pool sized
+by `budget.max_parallel_runs` (default 1), so a test's N samples run concurrently
+*and* candidates overlap — all under the single cap. Candidates stay atomic: a
+candidate is aggregated + stored only when its last sample lands. The budget is
+checked as each sample finishes (its true cost/tokens are then known); going over
+finishes every already-started candidate but starts no new one, so any stored
+candidate's record is always complete. Work items are ordered by candidate, so a
+not-yet-started candidate only appears after all started ones are fully
+submitted. Rate-limit throttling is detected and surfaced as an alert, not
+treated as fatal.
 
 Selection: elitist population hill-climbing. `population.size` candidates carry
 between generations; `refiner.survivors_per_round` of them seed each round, with
@@ -166,8 +173,7 @@ by name so an API runner, a programmatic/hybrid scorer, or a new aggregator is
 additive — register it and reference it from config; no loop changes.
 
 Planned / not yet built: full genetic-algorithm mode (crossover/mutation — the
-population/selection seam is in place, the genetic operators are not),
-parallelism *within* a candidate (its samples still run sequentially), and the
+population/selection seam is in place, the genetic operators are not), and the
 non-LLM scorer/runner implementations the seams are ready for.
 
 ## Conventions
